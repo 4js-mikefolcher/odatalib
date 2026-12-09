@@ -1,8 +1,8 @@
 # Write operations (`POST` / `PATCH` / `PUT` / `DELETE`) — Technical Design
 
-**Status:** Implemented on branch `feat/write-operations` (uncommitted), 2026-12-09. The write
-suite passes on SQLite (240 checks) and, live, on Informix, PostgreSQL, MariaDB and Oracle
-(244 each, Genero 6.00.02); the GAS-level suite (49 checks, GAS 6.00.05) passes. Informix on
+**Status:** Implemented on branch `feat/write-operations` (PR #5), 2026-12-09. The write
+suite passes on SQLite (285 checks) and, live, on Informix, PostgreSQL, MariaDB and Oracle
+(289 each, Genero 6.00.02); the GAS-level suite (58 checks, GAS 6.00.05) passes. Informix on
 Genero 5 is the one combination not validated (§12, §13).
 **Author:** Drafted with Mike Folcher.
 **Scope target:** odatalib. Additive: existing read-only services and configs behave exactly as before.
@@ -81,10 +81,18 @@ Measured with `base.SqlHandle` on all five:
 
 - `sqlca.sqlerrd[2]` after an `INSERT` into a `SERIAL` column is the generated key.
 - `sqlca.sqlerrd[3]` after `UPDATE` / `DELETE` is the number of rows affected; a missing row is
-  `0` with **no error**.
+  `0` with **no error**. The pipeline records it (`T_ODataSqlWriteResult.rowsAffected`) but does
+  not act on it: the row was read inside the same transaction a moment earlier, so a `0` can only
+  mean a concurrent delete between that read and the write (an `UPDATE` that changes nothing on
+  MariaDB also reports `0`, so `0` cannot simply become `404`). A request that loses that race
+  still answers `204`; closing it properly needs the `ETag` / `If-Match` follow-up (§13).
 - A unique violation is **`sqlcode -268`** and a NOT NULL violation **`-391`**, on every engine
   (the driver maps them). `SQLSTATE` is **not** portable (`23505` on PostgreSQL, `23000` on
-  Informix/MariaDB, `HY000` on Oracle/SQLite), so errors are classified by `sqlcode`.
+  Informix/MariaDB, `HY000` on Oracle/SQLite), so integrity errors are classified by `sqlcode`.
+  The one use of `SQLSTATE` is class `22` ("data exception": value too long, out of range), which
+  is standard and is the only way to tell a client's oversize value from a server fault where the
+  driver reports a generic `-6372` (PostgreSQL, MariaDB; Informix reports `22003` under `-1226` /
+  `-1214`). Oracle's `SQLSTATE` is generic, so ORA-12899 and ORA-01438 are matched by number.
 - Error text carries constraint and object names (`NORTHWIND.SYS_C0010089`); responses must
   **not** echo it.
 - `BEGIN WORK` / `ROLLBACK WORK` work on all five (Informix: a logged database).
@@ -367,8 +375,12 @@ request body into the payload and owns every `400` / `501` that does not need th
 property in the body are `501`; an unknown property is `400` with `target`; `readOnly` properties
 and, on update, key properties are ignored; each value is checked against its Edm type (`400`);
 `Binary`, `Duration`, `TimeOfDay`, collections and complex values are `501`. `Int64` and `Decimal`
-stay as strings so they stay exact; `DateTimeOffset` is accepted in UTC only (a non-zero offset is
-`400`) and canonicalised to `…Z`. `PUT` nulls every omitted writable non-key property. A create
+stay as strings so they stay exact **when sent as JSON strings** (a JSON number is rounded to binary64
+by the parser before the library sees it); `DateTimeOffset` is accepted in UTC only (a non-zero
+offset is `400`) and canonicalised to `…Z`, and the space form a read emits (`yyyy-mm-dd hh:mm:ss`) is
+accepted as UTC so a `GET` result can be sent back with `PUT`; `Date` also tolerates a midnight time
+(Oracle returns a `DATE` as a date-time). An empty string `""` is bound as an empty string, not as
+`NULL`. `PUT` nulls every omitted writable non-key property. A create
 requires every key property that is neither `readOnly` nor the generated key.
 
 **SQL (`ODataSqlWriter`):**
@@ -398,7 +410,8 @@ requires every key property that is neither `readOnly` nor the generated key.
   `Database error (SQLCODE n)`, never the driver text. Measured on every engine (§12): the MariaDB
   driver reports a `CHECK` violation and an omitted NOT NULL column as the generic `-6372` with the
   server's own number in `sqlca.sqlerrd[2]`, and `classifyDriverError` maps `1048`, `1364`, `4025`
-  and `3819` to `400`.
+  and `3819` to `400`. A value that does not fit its column (`SQLSTATE` class `22`, or ORA-12899 /
+  ORA-01438) is `400` too, with a fixed message.
 
 ---
 
@@ -452,8 +465,8 @@ on a function that returns nothing. Keywords, case rules and `-Wall` (no `-8440`
 
 ## 12. Test plan
 
-Status: (1) 240 checks in `tests/write_test.4gl` plus the contract tests in `odata_test.4gl`, all
-passing; (2) done, see below; (3) 49 checks in `tests/gas_write_test.sh` against GAS 6.00.05, all
+Status: (1) 285 checks in `tests/write_test.4gl` plus the contract tests in `odata_test.4gl`, all
+passing; (2) done, see below; (3) 58 checks in `tests/gas_write_test.sh` against GAS 6.00.05, all
 passing.
 
 1. **In-process (SQLite in memory, part of `make test`):** each verb through `ODataWrite.execute`;
@@ -470,9 +483,9 @@ passing.
 
    | Genero | Informix | PostgreSQL | MariaDB | Oracle | SQLite |
    |---|---|---|---|---|---|
-   | 6.00.02 | 244/0 | 244/0 | 244/0 | 244/0 | 240/0 |
-   | 5.01.07 | not valid (below) | 244/0 | 244/0 | 244/0 | n/a |
-   | 5.01.01 | not valid (below) | 244/0 | 244/0 | no connection | n/a |
+   | 6.00.02 | 289/0 | 289/0 | 289/0 | 289/0 | 285/0 |
+   | 5.01.07 | not valid (below) | 289/0 | 289/0 | 289/0 | n/a |
+   | 5.01.01 | not valid (below) | 289/0 | 289/0 | no connection | n/a |
 
    Findings: the MariaDB driver cannot bind a `DECIMAL(P>16)`, so decimals bind as 16 digits
    unless more are needed; it reports `CHECK` and omitted-NOT-NULL errors as `-6372` with the

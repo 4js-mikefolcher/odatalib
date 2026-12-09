@@ -27,10 +27,15 @@
 # Single / Double -> number; Int64 and Decimal -> STRING of the validated literal
 # (kept exact: a JSON number passes through binary64); String / Guid / Date ->
 # STRING; DateTimeOffset -> "YYYY-MM-DDTHH:MM:SS[.fff]Z" (UTC only: an offset
-# other than Z / +00:00 is rejected rather than silently dropped).
+# other than Z / +00:00 is rejected rather than silently dropped; the form a read
+# emits, "YYYY-MM-DD HH:MM:SS", is taken as UTC). A Date may carry a midnight time
+# ("2020-02-29 00:00:00", as Oracle reads a DATE column); it is stored as a date.
 #
-# NOTE: BDL treats an empty string as NULL, so "" in a String property is
-# written as NULL.
+# NOTE: an empty JSON string "" in a String property is bound as an empty
+# string, not as NULL (OData keeps "" and null apart). What the column then holds
+# is the engine's choice (PostgreSQL, MariaDB and SQLite keep it; Oracle and
+# Informix store NULL), and the read path serialises an empty string as null. To refuse "" for a required column,
+# reject it in a BEFORE callback.
 ################################################################################
 PACKAGE com.fourjs.odatalib
 
@@ -292,10 +297,11 @@ PUBLIC FUNCTION putTyped(
             CALL out.put(name, bo)
 
         WHEN "Edm.Date"
-            IF NOT validDate(text) THEN
+            LET canon = dateOnly(text)
+            IF canon IS NULL THEN
                 RETURN "BadRequest", notAText(name, "a date (yyyy-mm-dd)")
             END IF
-            CALL out.put(name, text)
+            CALL out.put(name, canon)
 
         WHEN "Edm.DateTimeOffset"
             CALL normaliseDateTime(text) RETURNING canon, iv
@@ -362,7 +368,10 @@ PRIVATE FUNCTION jsonTypeProblem(
     name STRING, edmType STRING, jtype STRING) RETURNS STRING
     CASE edmType
         WHEN "Edm.Boolean"
-            IF jtype != "BOOLEAN" THEN
+            # true / false; a number too, because a read emits a BOOLEAN column as
+            # the driver returns it (1, 1.0) and that must be accepted back. Only 0
+            # and 1 pass (putTyped).
+            IF jtype != "BOOLEAN" AND jtype != "NUMBER" THEN
                 RETURN notAText(name, "a boolean")
             END IF
         WHEN "Edm.Byte"
@@ -475,9 +484,49 @@ PRIVATE FUNCTION validDate(s STRING) RETURNS BOOLEAN
     RETURN YEAR(dt) == yy AND MONTH(dt) == mm AND DAY(dt) == dd
 END FUNCTION
 
+# The date of an Edm.Date value: "yyyy-mm-dd", or that followed by a midnight
+# time ("2020-02-29 00:00:00", "2020-02-29T00:00:00.000"). The second form is how
+# the Oracle driver returns a DATE column on read, so a client can send back what
+# it received. A time other than midnight is refused rather than dropped.
+# Returns NULL when the value is not a date.
+PRIVATE FUNCTION dateOnly(text STRING) RETURNS STRING
+    DEFINE s, rest STRING
+    DEFINE i INTEGER
+    LET s = text.trim()
+    IF validDate(s) THEN
+        RETURN s
+    END IF
+    IF s.getLength() < 19 THEN
+        RETURN NULL
+    END IF
+    IF s.getCharAt(11) != " " AND s.getCharAt(11) != "T" THEN
+        RETURN NULL
+    END IF
+    IF NOT validDate(s.subString(1, 10)) THEN
+        RETURN NULL
+    END IF
+    LET rest = s.subString(12, s.getLength())
+    IF rest.subString(1, 8) != "00:00:00" THEN
+        RETURN NULL
+    END IF
+    IF rest.getLength() > 8 THEN
+        # only a zero fraction: ".0", ".000", ...
+        IF rest.getCharAt(9) != "." OR rest.getLength() < 10 THEN
+            RETURN NULL
+        END IF
+        FOR i = 10 TO rest.getLength()
+            IF rest.getCharAt(i) != "0" THEN
+                RETURN NULL
+            END IF
+        END FOR
+    END IF
+    RETURN s.subString(1, 10)
+END FUNCTION
+
 # Parse an ISO 8601 date-time and return (canonical, 0): the UTC form
-# "yyyy-mm-ddThh:mm:ss[.f...]Z". On failure returns (NULL, 1) when the cause is
-# a non-UTC offset and (NULL, 2) for anything else.
+# "yyyy-mm-ddThh:mm:ss[.f...]Z". The offset may be omitted and a space may stand
+# for the T (the form a read emits); both are taken as UTC. On failure returns
+# (NULL, 1) when the cause is a non-UTC offset and (NULL, 2) for anything else.
 PRIVATE FUNCTION normaliseDateTime(text STRING) RETURNS (STRING, INTEGER)
     DEFINE s, frac, canon STRING
     DEFINE n, i, dot INTEGER
@@ -507,8 +556,11 @@ PRIVATE FUNCTION normaliseDateTime(text STRING) RETURNS (STRING, INTEGER)
         RETURN NULL, 2
     END IF
 
-    # yyyy-mm-ddThh:mm:ss
-    IF s.getCharAt(11) != "T" AND s.getCharAt(11) != "t" THEN
+    # yyyy-mm-ddThh:mm:ss. A space is accepted for the T: that is how a read
+    # emits a DateTimeOffset ("2020-01-01 10:00:00"), so a client can send back
+    # what it received. It is taken as UTC, like the Z form.
+    IF s.getCharAt(11) != "T" AND s.getCharAt(11) != "t"
+        AND s.getCharAt(11) != " " THEN
         RETURN NULL, 2
     END IF
     IF s.getCharAt(14) != ":" OR s.getCharAt(17) != ":" THEN

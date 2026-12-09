@@ -1413,13 +1413,15 @@ PRIVATE FUNCTION indexOfUnquoted(s STRING, ch STRING) RETURNS INTEGER
     RETURN 0
 END FUNCTION
 
-#+ Strip the surrounding single quotes from a string key predicate.
+#+ Strip the surrounding single quotes from a string key predicate and undo the
+#+ OData escape for an embedded quote ('' -> '), so Customers('O''B') addresses the
+#+ key O'B. The Location header of a create doubles the quote the same way.
 PRIVATE FUNCTION unquoteKey(k STRING) RETURNS STRING
     IF k IS NULL OR k.getLength() < 2 THEN
         RETURN k
     END IF
     IF k.getCharAt(1) == "'" AND k.getCharAt(k.getLength()) == "'" THEN
-        RETURN k.subString(2, k.getLength() - 1)
+        RETURN k.subString(2, k.getLength() - 1).replaceAll("''", "'")
     END IF
     RETURN k
 END FUNCTION

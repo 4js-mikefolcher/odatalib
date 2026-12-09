@@ -21,8 +21,9 @@
 #   ODATA_SKIP_PATCH set to 1 to skip PATCH (a GAS dispatcher older than 6.00.05
 #                    answers 501 before the request reaches the program)
 #
-# The script creates, changes and deletes a customer called "ZZTST" and removes
-# it at the end (also on failure). It exits non-zero if any check fails.
+# The script creates, changes and deletes a customer called "ZZTST" (and one whose
+# key is O'B, to check a key with an apostrophe) and removes them at the end (also
+# on failure). It exits non-zero if any check fails.
 #
 # Needs: bash, curl, python3 (only to read JSON).
 
@@ -74,6 +75,7 @@ expect() {
 
 cleanup() {
     req DELETE "Customers('ZZTST')" "$TMP/cleanup" "" >/dev/null 2>&1
+    req DELETE "Customers('O''B')" "$TMP/cleanup2" "" >/dev/null 2>&1
     rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -87,6 +89,7 @@ if [ "$S" != 200 ]; then
     exit 2
 fi
 req DELETE "Customers('ZZTST')" "$TMP/pre" "" >/dev/null   # a leftover from a failed run
+req DELETE "Customers('O''B')" "$TMP/pre2" "" >/dev/null
 
 # --- POST: create ---------------------------------------------------------
 echo "create (POST)"
@@ -184,6 +187,31 @@ S=$(req GET "Customers('ZZTST')" "$TMP/g6" "")
 expect "the deleted entity is gone" "$S" 404
 S=$(req DELETE "Customers('ZZTST')" "$TMP/d3" "")
 expect "DELETE of a missing entity is 404" "$S" 404
+
+# --- a key with an apostrophe ---------------------------------------------
+# The Location of a create doubles the quote (Customers('O''B') -> O%27%27B); the
+# key predicate must undo that, or the entity can be created but never addressed.
+echo "key with an apostrophe"
+QBODY="{\"CustomerID\":\"o'b\",\"CompanyName\":\"Quote Co\",\"Country\":\"Chile\"}"
+S=$(req POST "Customers" "$TMP/q1" "$QBODY")
+expect "POST of a key with an apostrophe returns 201" "$S" 201
+LOC=$(header "$TMP/q1" Location)
+case "$LOC" in *"/Customers('O%27%27B')") pass "Location doubles the apostrophe" ;; *) fail "Location doubles the apostrophe (got '$LOC')" ;; esac
+S=$(req GET "Customers${LOC##*/Customers}" "$TMP/q2" "")
+expect "the Location URL can be read" "$S" 200
+expect "the key is stored with a single apostrophe" "$(json_eval "$TMP/q2.body" "d.get('CustomerID')")" "O'B"
+S=$(req GET "Customers('O''B')" "$TMP/q3" "")
+expect "the literal key predicate Customers('O''B') can be read" "$S" 200
+if [ "${ODATA_SKIP_PATCH:-0}" != 1 ]; then
+    S=$(req PATCH "Customers('O''B')" "$TMP/q4" '{"Country":"Peru"}')
+    expect "PATCH of a key with an apostrophe is 204" "$S" 204
+fi
+S=$(req PUT "Customers('O''B')" "$TMP/q5" '{"CompanyName":"Quote Two","Country":"Brazil"}')
+expect "PUT of a key with an apostrophe is 204" "$S" 204
+S=$(req DELETE "Customers('O''B')" "$TMP/q6" "")
+expect "DELETE of a key with an apostrophe is 204" "$S" 204
+S=$(req GET "Customers('O''B')" "$TMP/q7" "")
+expect "the deleted entity is gone" "$S" 404
 
 # --- authorization --------------------------------------------------------
 echo "authorization"

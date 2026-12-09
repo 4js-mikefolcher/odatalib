@@ -320,6 +320,20 @@ FUNCTION testPayloadTypes()
     CALL expectGood(ent, "Made ok", "{'Made':'2020-02-29'}", "Made", "2020-02-29")
     CALL expectGood(ent, "Stamp Z", "{'Stamp':'2020-01-01T10:00:00Z'}", "Stamp", "2020-01-01T10:00:00Z")
     CALL expectGood(ent, "Stamp +00:00 canonicalised", "{'Stamp':'2020-01-01T10:00:00+00:00'}", "Stamp", "2020-01-01T10:00:00Z")
+    # the forms a read emits must be accepted back, so GET then PUT works
+    CALL expectGood(ent, "Stamp as a read emits it (space, no Z)", "{'Stamp':'2020-01-01 10:00:00'}", "Stamp", "2020-01-01T10:00:00Z")
+    CALL expectGood(ent, "Stamp as a read emits it, with a fraction", "{'Stamp':'2020-01-01 10:00:00.250'}", "Stamp", "2020-01-01T10:00:00.250Z")
+    CALL expectGood(ent, "Stamp with no offset", "{'Stamp':'2020-01-01T10:00:00'}", "Stamp", "2020-01-01T10:00:00Z")
+    CALL expectBad(ent, "Stamp space form with a bad hour", "{'Stamp':'2020-01-01 25:00:00'}", "Stamp")
+    CALL expectGood(ent, "Made as Oracle reads it (midnight time)", "{'Made':'2020-02-29 00:00:00'}", "Made", "2020-02-29")
+    CALL expectGood(ent, "Made with a midnight T time", "{'Made':'2020-02-29T00:00:00.000'}", "Made", "2020-02-29")
+    CALL expectBad(ent, "Made with a real time is refused, not dropped", "{'Made':'2020-02-29 10:30:00'}", "Made")
+    CALL expectBad(ent, "Made midnight with a non-zero fraction", "{'Made':'2020-02-29 00:00:00.5'}", "Made")
+    CALL expectBad(ent, "Made time form on an impossible date", "{'Made':'2021-02-30 00:00:00'}", "Made")
+    CALL expectGood(ent, "Active as a read emits it (1.0)", "{'Active':1.0}", "Active", "true")
+    CALL expectGood(ent, "Active as a read emits it (1)", "{'Active':1}", "Active", "true")
+    CALL expectGood(ent, "Active 0", "{'Active':0}", "Active", "false")
+    CALL expectBad(ent, "Active as the number 2", "{'Active':2}", "Active")
     CALL expectGood(ent, "Stamp with a fraction", "{'Stamp':'2020-01-01T10:00:00.1234567Z'}", "Stamp", "2020-01-01T10:00:00.1234567Z")
 
     # an Edm type with no write support is 501, not a silent drop
@@ -337,6 +351,7 @@ FUNCTION testSqlWriter()
     DEFINE sw ODataTypes.T_ODataSqlWriteResult
     DEFINE keys DYNAMIC ARRAY OF ODataTypes.T_ODataKeyPart
     DEFINE row util.JSONObject
+    DEFINE pr ODataTypes.T_ODataPayloadResult
     DEFINE st INTEGER
     DEFINE cd, msg, stampText, madeText, activeText, wideText STRING
 
@@ -372,6 +387,15 @@ FUNCTION testSqlWriter()
     LET stampText = row.get("Stamp")
     CALL checkTrue("round trip: Stamp keeps date and time",
         stampText.getIndexOf("2020-01-02", 1) == 1 AND stampText.getIndexOf("03:04:05", 1) > 0)
+
+    # GET then PUT: the entity exactly as the read path emits it (a space in the
+    # DateTimeOffset, a time on an Oracle DATE, 1 / 1.0 for a BOOLEAN) must be
+    # accepted back as a PUT body, whatever the engine.
+    LET pr = ODataPayload.validate(ent, ODataTypes.WRITE_OP_REPLACE, row)
+    IF NOT pr.ok THEN
+        DISPLAY SFMT("  (read output refused as a PUT body: %1 - %2)", pr.target, pr.message)
+    END IF
+    CALL checkTrue("a read's output is accepted back as a PUT body", pr.ok)
 
     # A decimal with more than 16 significant digits is bound wide (DECIMAL(32)).
     # The MariaDB driver refuses that bind, so there it is the documented 500.
@@ -507,6 +531,52 @@ FUNCTION testSqlWriter()
     CALL checkTrue("...naming the generic code only", msg == "Database error (SQLCODE -6372)")
     CALL classifyDriverError(NULL) RETURNING st, cd, msg
     CALL checkInt("a missing driver error number is 500", st, 500)
+    CALL classifyDriverError(-12899) RETURNING st, cd, msg
+    CALL checkInt("driver error 12899 (Oracle: too large) is 400", st, 400)
+    CALL classifyDriverError(-1438) RETURNING st, cd, msg
+    CALL checkInt("driver error 1438 (Oracle: precision) is 400", st, 400)
+
+    # SQLSTATE class 22 (data exception) is the client's value
+    CALL classifySqlState("22001") RETURNING st, cd, msg
+    CALL checkInt("SQLSTATE 22001 (string too long) is 400", st, 400)
+    CALL checkStr("...code BadRequest", cd, "BadRequest")
+    CALL checkTrue("...a fixed message, no driver text",
+        msg == "A value does not fit its column (too long or out of range)")
+    CALL classifySqlState("22003") RETURNING st, cd, msg
+    CALL checkInt("SQLSTATE 22003 (out of range) is 400", st, 400)
+    CALL classifySqlState("23505") RETURNING st, cd, msg
+    CALL checkTrue("SQLSTATE 23505 (integrity) is left to the SQLCODE", st IS NULL)
+    CALL classifySqlState("HY000") RETURNING st, cd, msg
+    CALL checkTrue("a generic SQLSTATE is left to the SQLCODE", st IS NULL)
+    CALL classifySqlState("2") RETURNING st, cd, msg
+    CALL checkTrue("a malformed SQLSTATE is ignored", st IS NULL)
+    CALL classifySqlState(NULL) RETURNING st, cd, msg
+    CALL checkTrue("a missing SQLSTATE is ignored", st IS NULL)
+
+    # A value that does not fit its column is the caller's mistake: 400, never
+    # 500. Engines differ in what they enforce (Informix truncates a long
+    # string, SQLite stores any size), so a write the engine accepts is fine;
+    # the check is that a refusal is never reported as a server error.
+    LET sw = insertRow(ent, payloadOf(ent, ODataTypes.WRITE_OP_CREATE,
+        "{'Code':'LONG1','Note':'0123456789012345678901234567890123456789012345678901234567890123456789'}"))
+    CALL showIf(sw)
+    CALL checkTrue("an over-long string is accepted or 400, never 500",
+        sw.ok OR sw.status == 400)
+    LET sw = insertRow(ent, payloadOf(ent, ODataTypes.WRITE_OP_CREATE,
+        "{'Code':'BIG1','Price':'99999999999.99'}"))
+    CALL showIf(sw)
+    CALL checkTrue("an out-of-range decimal is accepted or 400, never 500",
+        sw.ok OR sw.status == 400)
+
+    # An empty JSON string is bound as an empty string, not turned into NULL
+    # (OData: "" and null differ). What the table then holds is the engine's
+    # choice, so this only reports it.
+    LET sw = insertRow(ent, payloadOf(ent, ODataTypes.WRITE_OP_CREATE,
+        "{'Code':'EMPTY1','Note':''}"))
+    CALL checkTrue("an empty string is accepted for a nullable column", sw.ok)
+    DISPLAY SFMT("  (empty string stored: NULL=%1, zero-length=%2)",
+        countRows("odw_items", "code = 'EMPTY1' AND note IS NULL"),
+        countRows("odw_items", "code = 'EMPTY1' AND note IS NOT NULL"))
 
     CALL cleanAll()
 END FUNCTION

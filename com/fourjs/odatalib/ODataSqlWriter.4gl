@@ -17,8 +17,9 @@
 #   * After an INSERT, sqlca.sqlerrd[2] is returned as generatedKey (the SERIAL /
 #     identity value; verified on Informix, PostgreSQL, MariaDB, Oracle and
 #     SQLite). Callers use it only for an entity whose key is database-generated.
-#   * A failure is mapped from the sqlcode to an HTTP status. The driver's error
-#     text is NEVER returned: it names constraints and columns.
+#   * A failure is mapped from the SQLSTATE class (22 = data exception -> 400) or
+#     the sqlcode to an HTTP status. The driver's error text is NEVER returned: it
+#     names constraints and columns.
 ################################################################################
 PACKAGE com.fourjs.odatalib
 
@@ -27,6 +28,9 @@ IMPORT FGL com.fourjs.odatalib.ODataTypes
 IMPORT FGL com.fourjs.odatalib.ODataConfig
 IMPORT FGL com.fourjs.odatalib.ODataPayload
 IMPORT FGL com.fourjs.odatalib.ODataSqlProvider
+
+PRIVATE CONSTANT DATA_DOES_NOT_FIT =
+    "A value does not fit its column (too long or out of range)"
 
 #+ INSERT one row from the payload. A payload with no property is 400.
 PUBLIC FUNCTION insertRow(
@@ -39,6 +43,7 @@ PUBLIC FUNCTION insertRow(
     DEFINE i INTEGER
     DEFINE sql STRING
     DEFINE errNo, sqlCode, nativeCode INTEGER
+    DEFINE stateText STRING
     # Propagate faults to the caller's exception boundary. Lexical and
     # module-scoped: governs every line after it in this module. See the full
     # rationale on the same directive in ODataService.
@@ -81,7 +86,8 @@ PUBLIC FUNCTION insertRow(
         LET errNo = status
         LET sqlCode = sqlca.sqlcode
         LET nativeCode = sqlca.sqlerrd[2]
-        RETURN sqlFailure(errNo, sqlCode, nativeCode)
+        LET stateText = SQLSTATE
+        RETURN sqlFailure(errNo, sqlCode, nativeCode, stateText)
     END TRY
 
     LET res.ok = TRUE
@@ -105,6 +111,7 @@ PUBLIC FUNCTION updateRow(
     DEFINE i, n INTEGER
     DEFINE sql STRING
     DEFINE errNo, sqlCode, nativeCode INTEGER
+    DEFINE stateText STRING
 
     CALL payloadNames(entity, payload, TRUE, names) RETURNING res.*
     IF NOT res.ok THEN
@@ -155,7 +162,8 @@ PUBLIC FUNCTION updateRow(
         LET errNo = status
         LET sqlCode = sqlca.sqlcode
         LET nativeCode = sqlca.sqlerrd[2]
-        RETURN sqlFailure(errNo, sqlCode, nativeCode)
+        LET stateText = SQLSTATE
+        RETURN sqlFailure(errNo, sqlCode, nativeCode, stateText)
     END TRY
 
     LET res.ok = TRUE
@@ -175,6 +183,7 @@ PUBLIC FUNCTION deleteRow(
     DEFINE i INTEGER
     DEFINE sql STRING
     DEFINE errNo, sqlCode, nativeCode INTEGER
+    DEFINE stateText STRING
 
     LET keyVals = util.JSONObject.create()
     CALL keyValues(entity, keyParts, keyNames, keyVals) RETURNING res.*
@@ -199,7 +208,8 @@ PUBLIC FUNCTION deleteRow(
         LET errNo = status
         LET sqlCode = sqlca.sqlcode
         LET nativeCode = sqlca.sqlerrd[2]
-        RETURN sqlFailure(errNo, sqlCode, nativeCode)
+        LET stateText = SQLSTATE
+        RETURN sqlFailure(errNo, sqlCode, nativeCode, stateText)
     END TRY
 
     LET res.ok = TRUE
@@ -233,6 +243,28 @@ PUBLIC FUNCTION classifySqlcode(sqlCode INTEGER) RETURNS (INTEGER, STRING, STRIN
     END CASE
 END FUNCTION
 
+#+ Map a SQLSTATE to (HTTP status, OData code, client text). Class 22 is the SQL
+#+ standard's "data exception": the value does not fit its column (too long, out
+#+ of range, malformed). That is the caller's data, so it is 400, not 500. Returns
+#+ NULL for the status when the state is not class 22 (or is unknown), so the
+#+ caller falls back to the SQLCODE. The state is read only after a failed
+#+ statement, never to detect one.
+#+
+#+ Measured 2026-12: PostgreSQL reports 22001 (string too long) and 22003
+#+ (out of range) under the generic SQLCODE -6372; MariaDB the same; Informix
+#+ reports 22003 under -1226 / -1214 (and accepts an over-long string without
+#+ an error). Oracle reports a generic state, so it is recognised by its own error
+#+ number in classifyDriverError instead. SQLite accepts over-long and
+#+ out-of-range values, so there is nothing to map.
+PUBLIC FUNCTION classifySqlState(stateText STRING) RETURNS (INTEGER, STRING, STRING)
+    IF stateText IS NOT NULL AND stateText.getLength() >= 2 THEN
+        IF stateText.subString(1, 2) == "22" THEN
+            RETURN 400, "BadRequest", DATA_DOES_NOT_FIT
+        END IF
+    END IF
+    RETURN NULL, NULL, NULL
+END FUNCTION
+
 #+ The MariaDB / MySQL driver reports some integrity errors as the generic
 #+ SQLCODE -6372 and leaves the server's own error number in sqlca.sqlerrd[2]
 #+ (as a negative number). This maps the ones that are the client's data:
@@ -240,6 +272,11 @@ END FUNCTION
 #+   1364  field has no default value (omitted)     -> 400
 #+   4025  CHECK constraint failed (MariaDB)        -> 400
 #+   3819  CHECK constraint violated (MySQL)        -> 400
+#+ The Oracle driver reports ORA-12899 (value too large for the column) and
+#+ ORA-01438 (value larger than the column's precision) the same way, under a
+#+ generic SQLSTATE; both are the client's data -> 400. These numbers are far from
+#+ the server errors a write can provoke on MariaDB, so the two tables do not
+#+ clash in practice.
 #+ Anything else stays a 500, reported as the generic code.
 PUBLIC FUNCTION classifyDriverError(nativeCode INTEGER) RETURNS (INTEGER, STRING, STRING)
     DEFINE n INTEGER
@@ -259,6 +296,10 @@ PUBLIC FUNCTION classifyDriverError(nativeCode INTEGER) RETURNS (INTEGER, STRING
             RETURN 400, "BadRequest", "The change violates a check constraint"
         WHEN 3819
             RETURN 400, "BadRequest", "The change violates a check constraint"
+        WHEN 12899
+            RETURN 400, "BadRequest", DATA_DOES_NOT_FIT
+        WHEN 1438
+            RETURN 400, "BadRequest", DATA_DOES_NOT_FIT
         OTHERWISE
             RETURN 500, "InternalError", "Database error (SQLCODE -6372)"
     END CASE
@@ -478,7 +519,8 @@ PRIVATE FUNCTION datetimeText(canon STRING) RETURNS STRING
     RETURN s
 END FUNCTION
 
-PRIVATE FUNCTION sqlFailure(errNo INTEGER, sqlCode INTEGER, nativeCode INTEGER)
+PRIVATE FUNCTION sqlFailure(
+    errNo INTEGER, sqlCode INTEGER, nativeCode INTEGER, stateText STRING)
     RETURNS ODataTypes.T_ODataSqlWriteResult
     DEFINE httpStatus INTEGER
     DEFINE code, message STRING
@@ -488,10 +530,15 @@ PRIVATE FUNCTION sqlFailure(errNo INTEGER, sqlCode INTEGER, nativeCode INTEGER)
         RETURN failure(500, "InternalError",
             SFMT("The write failed (status %1)", errNo), NULL)
     END IF
-    IF sqlCode == -6372 THEN
-        CALL classifyDriverError(nativeCode) RETURNING httpStatus, code, message
-    ELSE
-        CALL classifySqlcode(sqlCode) RETURNING httpStatus, code, message
+    # A data exception (SQLSTATE class 22: value too long, out of range, bad
+    # format) is the client's value whatever the SQLCODE says.
+    CALL classifySqlState(stateText) RETURNING httpStatus, code, message
+    IF httpStatus IS NULL THEN
+        IF sqlCode == -6372 THEN
+            CALL classifyDriverError(nativeCode) RETURNING httpStatus, code, message
+        ELSE
+            CALL classifySqlcode(sqlCode) RETURNING httpStatus, code, message
+        END IF
     END IF
     RETURN failure(httpStatus, code, message, NULL)
 END FUNCTION
