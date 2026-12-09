@@ -1,0 +1,76 @@
+{
+  "service": "wtest",
+  "namespace": "WT",
+  "entities": [
+    {
+      "name": "Items", "entityType": "Item", "provider": "sql", "source": "odw_items",
+      "key": "ID", "insertable": true, "updatable": true, "deletable": true,
+      "properties": [
+        { "name": "ID",       "column": "id",       "type": "Edm.Int32", "key": true, "readOnly": true },
+        { "name": "Code",     "column": "code",     "type": "Edm.String" },
+        { "name": "Qty",      "column": "qty",      "type": "Edm.Int32" },
+        { "name": "Price",    "column": "price",    "type": "Edm.Decimal" },
+        { "name": "Wide",     "column": "wide",     "type": "Edm.Decimal" },
+        { "name": "Made",     "column": "made",     "type": "Edm.Date" },
+        { "name": "Active",   "column": "active",   "type": "Edm.Boolean" },
+        { "name": "Note",     "column": "note",     "type": "Edm.String" },
+        { "name": "Stamp",    "column": "stamp",    "type": "Edm.DateTimeOffset" },
+        { "name": "Computed", "column": "computed", "type": "Edm.String", "readOnly": true },
+        { "name": "Blob",     "column": "bindata",     "type": "Edm.Binary" }
+      ],
+      "navigation": [
+        { "name": "Parts", "target": "Lines", "kind": "many", "on": [ { "from": "ID", "to": "OrderNo" } ] }
+      ]
+    },
+    {
+      "name": "Frozen", "entityType": "Frozen", "provider": "sql", "source": "odw_items",
+      "key": "ID",
+      "properties": [
+        { "name": "ID",   "column": "id",   "type": "Edm.Int32", "key": true, "readOnly": true },
+        { "name": "Code", "column": "code", "type": "Edm.String" }
+      ]
+    },
+    {
+      "name": "Codes", "entityType": "Code", "provider": "sql", "source": "odw_codes",
+      "key": "Code", "insertable": true, "updatable": true, "deletable": true,
+      "properties": [
+        { "name": "Code",  "column": "code",  "type": "Edm.String", "key": true },
+        { "name": "Label", "column": "label", "type": "Edm.String" }
+      ]
+    },
+    {
+      "name": "Lines", "entityType": "Line", "provider": "sql", "source": "odw_lines",
+      "insertable": true, "updatable": true, "deletable": true,
+      "properties": [
+        { "name": "OrderNo", "column": "orderno", "type": "Edm.Int32", "key": true },
+        { "name": "LineNo",  "column": "linenr",  "type": "Edm.Int32", "key": true },
+        { "name": "Qty",     "column": "qty",     "type": "Edm.Int32" }
+      ]
+    },
+    {
+      "name": "Parents", "entityType": "Parent", "provider": "sql", "source": "odw_parents",
+      "key": "Id", "insertable": true, "updatable": true, "deletable": true,
+      "properties": [
+        { "name": "Id",   "column": "id",   "type": "Edm.Int32", "key": true },
+        { "name": "Name", "column": "name", "type": "Edm.String" }
+      ]
+    },
+    {
+      "name": "Kids", "entityType": "Kid", "provider": "sql", "source": "odw_kids",
+      "key": "Id", "insertable": true, "updatable": true, "deletable": true,
+      "properties": [
+        { "name": "Id",       "column": "id",       "type": "Edm.Int32", "key": true },
+        { "name": "ParentId", "column": "parentid", "type": "Edm.Int32" },
+        { "name": "Qty",      "column": "qty",      "type": "Edm.Int32" }
+      ]
+    },
+    {
+      "name": "Summary", "entityType": "Summary", "provider": "function", "source": "summary",
+      "key": "Id", "insertable": true,
+      "properties": [
+        { "name": "Id",   "type": "Edm.Int32", "key": true, "readOnly": true },
+        { "name": "Name", "type": "Edm.String" }
+      ]
+    }
+  ]
+}

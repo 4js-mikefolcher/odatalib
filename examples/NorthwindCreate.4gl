@@ -10,7 +10,7 @@
 #+ (already connected) database.
 PUBLIC FUNCTION createDatabase()
     CREATE TABLE customers (
-        customer_id CHAR(5),
+        customer_id CHAR(5) NOT NULL PRIMARY KEY,
         company_name VARCHAR(60),
         country VARCHAR(30)
     )

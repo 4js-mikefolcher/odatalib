@@ -20,11 +20,16 @@
 #
 # The richer PostgreSQL suite (examples/PgSmokeTest) is run manually; see README.
 
+# ODataSqlWriter reads sqlca.sqlerrd (the generated key and the affected-row
+# count; there is no standard API for either). Genero 5 flags that under -Wstdsql
+# (-8059, "vendor proprietary SQL syntax"), so that one module is built with
+# -Wno-stdsql. Every other warning stays on for it.
 LIB_DIR  := com/fourjs/odatalib
 LIB_MODS := ODataTypes ODataError ODataAuth ODataConfig ODataQuery \
             ODataSerializer ODataSqlProvider ODataFunctionProvider \
-            ODataExpand ODataProvider ODataService
-EX_MODS  := NorthwindFunctions NorthwindCreate
+            ODataPayload ODataSqlWriter ODataWrite ODataExpand \
+            ODataProvider ODataService
+EX_MODS  := NorthwindFunctions NorthwindCreate NorthwindRules
 
 # Library + example helpers + tests must all resolve via FGLLDPATH.
 export FGLLDPATH := $(CURDIR):$(CURDIR)/examples:$(CURDIR)/tests
@@ -45,7 +50,8 @@ all: compile
 compile:
 	@for m in $(LIB_MODS); do \
 	    echo "  fglcomp $$m"; \
-	    fglcomp -M -Wall $(LIB_DIR)/$$m.4gl || exit 1; \
+	    case $$m in ODataSqlWriter) w="-Wno-stdsql";; *) w="";; esac; \
+	    fglcomp -M -Wall $$w $(LIB_DIR)/$$m.4gl || exit 1; \
 	done
 	@echo "library compiled."
 
@@ -56,9 +62,16 @@ examples: compile
 	done
 
 test: examples
-	@( cd tests && fglcomp -M odata_test.4gl ) || exit 1
+	@# -Wno-unused-parameter: a write callback must be declared with the parameter
+	@# "req" (T_ODataWriteFunc) even when it does not read it. -Wno-stdsql: Genero 5
+	@# flags sqlca.sqlerrd (the generated key an EXECUTE callback reads).
+	@( cd tests && W="-Wall -Werror -Wno-unused-parameter -Wno-stdsql" \
+	    && fglcomp -M $$W WriteTestHooks.4gl && fglcomp -M $$W WriteTestRules.4gl \
+	    && fglcomp -M $$W odata_test.4gl && fglcomp -M $$W write_test.4gl ) || exit 1
 	@echo "running regression suite (in-memory SQLite)..."
 	@cd examples && FGLGUI=0 TERM=xterm fglrun ../tests/odata_test.42m
+	@echo "running write suite (in-memory SQLite)..."
+	@cd examples && FGLGUI=0 TERM=xterm fglrun ../tests/write_test.42m
 
 test-portability: examples
 	@( cd tests && fglcomp -M portability_test.4gl ) || exit 1

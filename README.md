@@ -1,11 +1,14 @@
 # odatalib — Genero OData v4 Framework
 
 A Genero BDL library, distributed via [fglpkg](https://github.com/4js-mikefolcher/fglpkg),
-that exposes **read-only OData v4** services over the GAS REST web-services
-engine. Customers declare their entity sets in a `.odata` config file and the
-framework handles request parsing, query translation, paging, and OData-shaped
-JSON / CSDL responses. Any OData-capable BI tool (Power BI, Tableau, Excel,
-Metabase, …) can then consume the data with zero client-side code.
+that exposes **OData v4** services over the GAS REST web-services engine.
+Customers declare their entity sets in a `.odata` config file and the framework
+handles request parsing, query translation, paging, and OData-shaped JSON / CSDL
+responses. Any OData-capable BI tool (Power BI, Tableau, Excel, Metabase, …) can
+then consume the data with zero client-side code. Entity sets are read-only
+unless you opt them in to **insert, update and delete**, where your own BDL
+callbacks can add business rules or take over the write
+([Write operations](#write-operations-insert--update--delete)).
 
 > **Status: v0 vertical slice.** This is the first increment of the framework
 > described in [`specs/genero-odata-framework-spec.md`](specs/genero-odata-framework-spec.md).
@@ -38,6 +41,9 @@ Metabase, …) can then consume the data with zero client-side code.
 | `ODataSerializer` | OData JSON envelopes (`@odata.context`/`count`/`nextLink`) + CSDL `$metadata` XML + service document |
 | `ODataError` | OData error envelope `{ "error": { "code", "message" } }` + HTTP status via `SetRestError` |
 | `ODataAuth` | Pluggable per-request authorization hook + built-in scope authorizer |
+| `ODataWrite` | The write pipeline (one transaction per request) and the callback registry: `BEFORE` / `EXECUTE` / `AFTER` hooks with one signature and one result record |
+| `ODataPayload` | Validates a write request body against the declared `Edm.*` types and turns it into the payload |
+| `ODataSqlWriter` | The generic `INSERT` / `UPDATE` / `DELETE`: parameterised, typed binds, `SQLCODE` → HTTP status |
 | `ODataService` | The GAS REST endpoints, service registration, and the `ProcessServices` loop |
 
 ### Endpoints (relative to the GAS service base URL)
@@ -48,6 +54,10 @@ Metabase, …) can then consume the data with zero client-side code.
 | `GET` | `/$metadata` | CSDL metadata (XML) |
 | `GET` | `/{EntitySet}` | Entity collection (+ `$`-query options) |
 | `GET` | `/{EntitySet}(key)` | Single entity by key — single `/Customers('ALFKI')`, `/Orders(10248)`, `/Products(ProductID=11)`, or composite `/OrderDetails(OrderID=10248,ProductID=11)` |
+| `POST` | `/{EntitySet}` | Create an entity → `201` + the new entity, `Location` (opt-in per entity set) |
+| `PATCH` | `/{EntitySet}(key)` | Update the properties sent → `204` (opt-in; needs GAS 6.00.05 or later) |
+| `PUT` | `/{EntitySet}(key)` | Replace the entity → `204` (opt-in) |
+| `DELETE` | `/{EntitySet}(key)` | Delete the entity → `204` (opt-in) |
 
 The collection and single-entity routes share one GAS template — `Customers`
 and `Customers('ALFKI')` are both single OData path segments, so the service
@@ -128,6 +138,9 @@ exposes (with OData `Edm.*` types and the backing DB column for SQL providers).
       "source": "customers",        // table/view (sql) or function id (function)
       "key": "CustomerID",          // key property name
       "pageSize": 50,               // server page size (optional; default 200, cap 1000)
+      "insertable": true,           // allow POST   (optional; default false = read-only)
+      "updatable": true,            // allow PATCH and PUT (optional; default false)
+      "deletable": true,            // allow DELETE (optional; default false)
       "properties": [
         { "name": "CustomerID",  "column": "customer_id",  "type": "Edm.String", "key": true },
         { "name": "CompanyName", "column": "company_name", "type": "Edm.String" },
@@ -196,6 +209,12 @@ Notes:
 - For SQL providers, only declared properties are ever selected (never
   `SELECT *`), and JSON keys come from the config property names by SELECT
   position, so the wire shape is stable across database engines.
+- **Writes are opt-in.** `insertable`, `updatable` and `deletable` default to
+  `false`, so an existing config stays read-only. A property may also be
+  `"readOnly": true`: the server or database computes it (a serial key, an audit
+  column), a client's value for it is ignored, and a `BEFORE` callback may still
+  set it. A **single, integer, `readOnly` key** is treated as database-generated
+  (see [Write operations](#write-operations-insert--update--delete)).
 
 ---
 
@@ -278,13 +297,272 @@ working `CountrySummary` provider that aggregates customers by country.
 
 ---
 
+## Write operations (insert / update / delete)
+
+An entity set is read-only until its `.odata` entry says `"insertable"`,
+`"updatable"` and/or `"deletable"` (see [the config file](#the-odata-configuration-file)).
+For a SQL-backed set the framework then supplies a generic, parameterised
+`INSERT` / `UPDATE` / `DELETE`, run in **one transaction per request**, and your
+BDL callbacks can add rules around it or replace it.
+
+```
+POST   /Customers                {"CustomerID":"ZZTST","CompanyName":"Test","Country":"UK"}  -> 201 + body + Location
+PATCH  /Customers('ZZTST')       {"CompanyName":"Renamed"}                                    -> 204
+PUT    /Customers('ZZTST')       {"CompanyName":"Renamed","Country":"UK"}                     -> 204
+DELETE /Customers('ZZTST')                                                                    -> 204
+```
+
+Every write response carries `OData-Version: 4.0`. `POST` returns the entity as
+a later `GET` would show it, plus `Location` and `OData-EntityId` (the entity's
+canonical URL, with string keys single-quoted). A `Prefer: return=…` header is
+ignored: `POST` is always `201` with a body and the others always `204` (the
+status code is fixed per endpoint on the GAS REST engine).
+
+### What the framework checks
+
+- **Method and URL.** `POST` addresses a set; `PATCH` / `PUT` / `DELETE` address one
+  entity. Writing to a set that does not allow it → `405`.
+- **Authorization** first (`create`, `update`, `delete`), before anything is looked
+  up, so a denial reveals nothing.
+- **The body**, against the declared types: an unknown property → `400` with the
+  property as `target`; the wrong JSON type, a malformed number or date → `400`.
+  `@odata.*` annotations are ignored. Properties marked `readOnly`, and the key on
+  an update, are ignored rather than rejected, as the specification requires.
+  `Edm.Binary`, `Edm.Duration`, `Edm.TimeOfDay`, collections, complex values,
+  navigation properties and `@odata.bind` (deep insert) → `501`.
+  - **`Edm.Int64` and `Edm.Decimal` are exact only when sent as JSON strings**
+    (`{"Big":"9007199254740993"}`). A JSON *number* is rounded to a binary64 double
+    by the JSON parser before the library sees it, so `9007199254740993` is stored as
+    `9007199254740992`. Send a value wider than about 15 digits as a string.
+  - **`Edm.DateTimeOffset` must be UTC**: `…Z`, `+00:00`, or no offset at all (another
+    offset is a `400`). A space may stand for the `T`, because that is how a read
+    emits the value (`2020-01-01 10:00:00`), so the entity you `GET` can be sent
+    back with `PUT` unchanged.
+  - **`Edm.Date`** is `yyyy-mm-dd`. A midnight time is tolerated
+    (`2020-02-29 00:00:00`, how Oracle returns a `DATE` column) and stored as the
+    date; any other time is a `400`, not silently dropped.
+  - **`Edm.Boolean`** accepts `true` / `false`, and `1` / `0` (also `1.0`), which is
+    how some drivers return a `BOOLEAN` column.
+  - **An empty string `""` is written as an empty string, not as `NULL`** (OData keeps
+    the two apart), so a required text column accepts it. What the column then holds
+    is the engine's choice (measured: PostgreSQL, MariaDB and SQLite keep the empty
+    string; Oracle and Informix store `NULL`), and a read serialises it as `null`. To refuse `""` for a required value, reject it in a
+    `BEFORE` hook.
+- **`PATCH`** updates only the properties sent; **`PUT`** replaces the entity and sets
+  the writable properties it leaves out to `NULL`. Both fail with `404` when the
+  entity does not exist (no upsert). `PATCH {}` is a no-op `204`.
+- **`POST`** needs every key property that is neither `readOnly` nor generated; a
+  duplicate key is `409`. Properties left out take the column's database default.
+- **Preconditions.** No ETags are issued, so `If-Match` can only be `*`; anything
+  else is `412`. `If-None-Match: *` on an existing entity is `412`.
+- **Database errors** are mapped by `SQLSTATE` class and `SQLCODE`, never by driver
+  text (which would leak table and constraint names): unique and foreign-key
+  violations (`-268`, `-239`, `-691`, `-692`) → `409 Conflict`; NOT NULL and check
+  violations (`-391`, `-530`) → `400`; a value that does not fit its column (too
+  long, out of range: `SQLSTATE` class `22`) → `400`; anything else →
+  `500 Database error (SQLCODE n)`.
+- **Atomicity.** Any failure, including a callback's veto or fault, rolls the whole
+  request back, so a failed write leaves no trace. The write needs a database with
+  transactions (on Informix, a logged database).
+
+### Callbacks: three phases, one contract
+
+Every write hook, for any entity, phase or operation, has **the same function type
+and returns the same record**, both public in `ODataTypes`:
+
+```4gl
+PUBLIC TYPE T_ODataWriteFunc FUNCTION(req T_ODataWriteContext) RETURNS T_ODataWriteResult
+```
+
+The parameter **must be named `req`** (function-reference types are name-sensitive).
+`req` carries `entity`, `operation`, `phase`, `keys`, `payload` (the validated body,
+a live `util.JSONObject`), `current` (the stored entity before an update / replace /
+delete), `stored` (after the write) and `auth`. Build the result with the three
+`ODataWrite` functions only:
+
+| Result | Meaning |
+|---|---|
+| `ODataWrite.proceed()` | Carry on (the payload as the hook left it). |
+| `ODataWrite.reject(status, code, message, target)` | Veto: roll back and answer with this OData error (`status` 4xx/5xx; a NULL `code` is derived from it). |
+| `ODataWrite.handled(entity)` | Only in the `EXECUTE` phase: the hook did the write itself; `entity` is the stored entity (required for a create, optional otherwise). |
+
+The three phases run in order inside the transaction:
+
+| Phase | Use it to | With no hook |
+|---|---|---|
+| `WRITE_PHASE_BEFORE` | validate, set defaults, derive values, stamp audit columns (edit `req.payload`), veto | nothing happens |
+| `WRITE_PHASE_EXECUTE` | **override the write**: do the insert, update or delete your own way | the **generic SQL write** runs |
+| `WRITE_PHASE_AFTER` | react to the change (still before `COMMIT`); a reject rolls the write back too | nothing happens |
+
+Operations are `WRITE_OP_CREATE`, `WRITE_OP_UPDATE` (`PATCH`), `WRITE_OP_REPLACE`
+(`PUT`) and `WRITE_OP_DELETE`. Register hooks at startup, one per entity, phase and
+(optionally) operation; with a `NULL` operation the hook serves every operation that
+has none of its own, so you can write one function that switches on `req.operation`,
+or one per operation. `register` returns `FALSE` for an unknown phase or operation.
+
+```4gl
+IMPORT FGL com.fourjs.odatalib.ODataTypes
+IMPORT FGL com.fourjs.odatalib.ODataWrite
+
+DEFINE ok BOOLEAN
+LET ok = ODataWrite.register("Customers", ODataTypes.WRITE_PHASE_BEFORE, NULL,
+    FUNCTION CustomerRules.beforeWrite)
+LET ok = ODataWrite.register("Customers", ODataTypes.WRITE_PHASE_EXECUTE,
+    ODataTypes.WRITE_OP_DELETE, FUNCTION CustomerRules.softDelete)
+
+FUNCTION beforeWrite(req ODataTypes.T_ODataWriteContext)
+    RETURNS ODataTypes.T_ODataWriteResult
+    WHENEVER ANY ERROR RAISE
+    IF req.operation = ODataTypes.WRITE_OP_CREATE THEN
+        IF req.payload.get("Country") IS NULL THEN
+            RETURN ODataWrite.reject(400, NULL, "Country is required", "Country")
+        END IF
+        CALL req.payload.put("CreatedBy", req.auth.user)      # a server-set value
+    END IF
+    RETURN ODataWrite.proceed()
+END FUNCTION
+
+# Overrides the generic DELETE: the row is kept and flagged instead.
+FUNCTION softDelete(req ODataTypes.T_ODataWriteContext)
+    RETURNS ODataTypes.T_ODataWriteResult
+    DEFINE custId STRING
+    WHENEVER ANY ERROR RAISE
+    # static SQL takes a variable, not a method call: copy the value out first
+    LET custId = req.current.get("CustomerID")
+    UPDATE customers SET active = 0 WHERE customer_id = custId
+    RETURN ODataWrite.handled(NULL)
+END FUNCTION
+```
+
+An `EXECUTE` hook that returns `proceed()` **declines** for that request and the
+generic write runs, so you can override only the cases that need it. A hook runs on
+the request's own database connection **inside the transaction**: it may run SQL,
+and it must not `COMMIT`, `ROLLBACK` or `BEGIN WORK`. Declare
+`WHENEVER ANY ERROR RAISE` in the hook's module so a fault reaches the framework.
+Whatever a hook does wrong (a bad outcome, a status outside 400..599, a fault) comes
+back to the client as a `500` after a rollback; nothing escapes as a crash.
+
+The parameter must be called `req` (the function type fixes it), and a hook that does
+not read it makes `fglcomp -Wall -Werror` stop with `-6615 The parameter 'req' is
+unused`. Compile such a module with `-Wno-unused-parameter` (the repository's own
+test hooks are built that way) or read `req` once. A hook that reads `sqlca.sqlerrd`
+(the generated key) needs `-Wno-stdsql` on Genero 5, as the library's own writer does.
+
+A **function-backed** entity (`"provider": "function"`) has no generic write: its
+`EXECUTE` hook is the implementation, and without one a write is `501`.
+`PATCH` and `PUT` are different operations to the registry, so an `EXECUTE` hook for
+`WRITE_OP_UPDATE` does not catch a `PUT`; register both, or use the `NULL` default.
+
+[`examples/NorthwindRules.4gl`](examples/NorthwindRules.4gl) is a complete `BEFORE`
+hook (required field, upper-cased key, delete vetoed while the customer has orders),
+registered in [`examples/NorthwindService.4gl`](examples/NorthwindService.4gl).
+The full design, including the pipeline order and the decisions behind it, is in
+[`specs/write-design.md`](specs/write-design.md).
+
+### Platform limits you will meet
+
+- **`PATCH` needs a GAS dispatcher that passes it through.** GAS 6.00.05 does. The
+  6.00.01 and 7.00.00 dispatchers we measured answer `501` before the request reaches
+  the program (a GAS limitation). `PUT` works everywhere but replaces the entity, so it
+  is not a substitute.
+- **A `405` has no `Allow` header.** The OData specification requires one, but the
+  engine cannot attach a header to an error response (measured). The allowed methods
+  are in the message instead: `Allowed methods: GET, POST`.
+- **No method override.** GAS mangles `X-HTTP-Method*` request headers, so
+  `X-HTTP-Method-Override` cannot be offered.
+- **Malformed requests never reach the library.** Invalid JSON, a JSON array, a wrong
+  `Content-Type`, or a `POST` without a body are rejected by GAS itself with an empty
+  body (`400`, or `411` without `Content-Length`), not an OData error.
+- **A `/` inside a string key cannot be addressed.** GAS decodes `%2F` before the
+  program sees the URL, so `Codes('A%2FB')` is read as a path with a navigation
+  segment and answers `400`. `Location` will still hand out such a URL after a
+  `POST` of a key containing `/`, so avoid `/` in keys that are created over OData.
+  An apostrophe is fine: it travels as `''` (`Customers('O''B')`) and is un-doubled.
+- **`$batch` is still read-only:** a write sub-request answers `405`.
+
+### Engine notes (measured)
+
+The generic write needs `BEGIN WORK`, the generated key (`sqlca.sqlerrd[2]`) and the
+`SQLCODE` of a failed statement. Measured on Informix 15, PostgreSQL 16, MariaDB 12,
+Oracle Free and SQLite:
+
+- **Integrity errors map the same way on every engine** that reports them:
+  unique → `409`, foreign key → `409`, NOT NULL and `CHECK` → `400`. The MariaDB
+  driver reports a `CHECK` violation and an omitted NOT NULL column as the generic
+  `SQLCODE -6372`; the library reads the server's own number from `sqlerrd[2]` and
+  maps those (`1048`, `1364`, `4025`, `3819`) too. SQLite does not enforce foreign
+  keys unless asked to, so it never returns that `409`.
+- **A value that does not fit its column is a `400`, where the engine says so.**
+  PostgreSQL and MariaDB report an over-long string (`22001`) or an out-of-range
+  number (`22003`) as the generic `SQLCODE -6372` with a standard `SQLSTATE`; the
+  library maps `SQLSTATE` class `22` to `400`. Informix reports `22003` under its own
+  code (`-1226`, `-1214`) and is mapped the same way, but it accepts an over-long
+  string without an error. Oracle's `SQLSTATE` is generic, so ORA-12899 (too large)
+  and ORA-01438 (precision) are recognised by number; it accepts `70000` in a
+  `SMALLINT` column. SQLite accepts any length and size, so such a value is stored
+  (and an over-range one can then fail on read-back with
+  `500 The created '…' could not be read back`, after the transaction has been
+  rolled back).
+- **MariaDB cannot bind a decimal wider than 16 digits** (the driver refuses a
+  `DECIMAL(P>16)` parameter, `-254`). The writer binds up to 16 significant digits
+  as an ordinary `DECIMAL`, so normal values work everywhere; an `Edm.Decimal` with
+  more than 16 digits is stored exactly on Informix, PostgreSQL and Oracle and is a
+  `500` on MariaDB. SQLite stores numbers as doubles.
+- **A fractional second sent to a column that keeps whole seconds is cut or rounded
+  by the engine.** `Edm.DateTimeOffset` accepts up to nine fractional digits, and the
+  library passes the fraction on (cut to five digits) without rounding it itself. A
+  `DATETIME YEAR TO SECOND` column then behaves as the engine does. Measured with
+  `10:00:00.5` and `23:59:59.9` on Genero 6.00.02: PostgreSQL **rounds** (`10:00:01`,
+  and `23:59:59.9` becomes `00:00:00` on the next day), while SQLite, MariaDB, Oracle
+  and Informix **truncate** (`10:00:00`, `23:59:59`). A client that cares should send
+  values at the column's precision.
+- **Oracle returns a `DATE` column as a date-time.** An `Edm.Date` property over an
+  Oracle `DATE` column is therefore serialised as `2020-02-29 00:00:00`, not
+  `2020-02-29`, on reads and in the `201` body alike. This is how the read path
+  already behaves; the stored value is correct. A write accepts that form back.
+- **A `BOOLEAN` column is emitted as the driver returns it** (`1`, `1.0` on
+  MariaDB, …), not as `true` / `false`; again the existing read behaviour. A write
+  accepts `1` and `1.0` back.
+- **`GET` then `PUT` round-trips, with two exceptions.** The forms a read emits for
+  `Edm.DateTimeOffset`, `Edm.Date` (Oracle) and `Edm.Boolean` are all accepted back, and
+  so are ordinary numbers and strings. The exceptions are values the read has already
+  changed:
+  - **`""`**, which a read shows as `null`.
+  - **`Edm.Int64` and `Edm.Decimal` wider than about 15 digits.** A read emits them as
+    JSON numbers, which are binary64 doubles, so the client receives them rounded
+    (`1234567890123456789` arrives as `1234567890123456800.0`). Sending that back
+    changes the stored value without an error, or answers `400` when the rounding
+    pushes it out of range (`9223372036854775807` arrives as `9223372036854776000.0`).
+    This is the matching caveat to the string advice under
+    [What the framework checks](#what-the-framework-checks): there it concerns what a
+    client writes, here what it reads. A client should `PATCH` only the properties it
+    changed, or take such values from its own copy rather than from a read. Emitting
+    them as JSON strings on reads (OData's `IEEE754Compatible` form) is a read-path
+    change, listed under [Limitations & roadmap](#limitations--roadmap).
+- **Genero 5 with Informix.** The writer reads `sqlca.sqlerrd`, which Genero 5's
+  Informix driver (`dbmifx_9`) fills in wrongly when it runs on the Informix Client
+  SDK 15 libraries (the only combination available here: even static SQL reports 0
+  rows affected). A database-generated key and the row counts are therefore not
+  usable on that combination, and writes to a `SERIAL` key fail with a `500`. The
+  supported pairing (Genero 5 with Client SDK 4.x) has not been tested; run the
+  write suite against it before relying on writes there.
+
+**Not supported (each answers a clear `501` / `405`, or is a roadmap item):** ETag /
+`If-Match` concurrency (only `*`), `$batch` change sets, deep insert and deep update,
+`@odata.bind`, upsert, `Prefer: return=…`, media entities, actions, `$ref`, delta and
+bulk updates, and `$metadata` capability annotations (so a client cannot yet see from
+`$metadata` which sets are writable).
+
+---
+
 ## Authorization
 
 GAS **authenticates** the caller (HTTP Basic / OIDC / etc., configured on the
 GAS side); the framework **authorizes** each request. Because the endpoints are
 generic (one operation serves every entity), authorization is a runtime hook
 rather than a static per-operation `WSScope`: it receives the target entity, the
-operation (`read` in v0), and a principal, and returns allow/deny.
+operation (`read`, or `create` / `update` / `delete` for writes; `PATCH` and `PUT`
+are both `update`), and a principal, and returns allow/deny.
 
 Identity reaches the BDL service via:
 - the **`Authorization`** header (bearer token) — always forwarded by GAS;
@@ -317,7 +595,7 @@ CALL ODataAuth.useScopeAuthorizer()
 ```
 
 If no authorizer is registered the service is **open**. The hook gates entity
-data (collections + key lookups); `$metadata` and the service document are not
+data (collections, key lookups and writes); `$metadata` and the service document are not
 gated by it (use a module-level `WSScope` / GAS config to restrict those).
 
 Verified live on GAS (with [`examples/NorthwindAuth.4gl`](examples/NorthwindAuth.4gl)):
@@ -390,8 +668,37 @@ functions, `in`, `null`, `contains`), `$select`/`$top`/`$skip`/`$orderby`/`$coun
 key lookup, `$expand`, lambda `any`, `$apply`, the function provider, CSDL
 metadata, and the error paths. It exits non-zero on any failure.
 
+`make test` also runs the **write suite** ([`tests/write_test.4gl`](tests/write_test.4gl),
+config [`tests/write.odata`](tests/write.odata), hook fixtures `WriteTestRules` and
+`WriteTestHooks`): payload validation, the SQL writer, every pipeline gate (`404`,
+`405`, `409`, `412`, `501`), each callback outcome in each phase, `EXECUTE` overrides
+(handle, decline, reject, fault), generated and composite keys, and rollback when a
+hook vetoes or faults. The contract tests for the registry and result normalisation
+are in `odata_test.4gl`. The HTTP layer is checked separately, against a running
+service, by [`tests/gas_write_test.sh`](tests/gas_write_test.sh) (statuses, headers,
+`Location`, error bodies, authorization, `PATCH`; it needs GAS and the SQLite
+example, so it is not part of `make test`).
+
+The write suite also runs against a **live** engine, to check the typed binds, the
+generated key and the `SQLCODE` mapping on that driver. Point `ODATA_WRITE_DB` at a
+database name that `FGLPROFILE` maps (the profiles under `examples/` and
+`/opt/fourjs/dbfiles` do); the test creates and drops its own scratch tables
+(`odw_items`, `odw_codes`, `odw_lines`, `odw_parents`, `odw_kids`) and touches nothing
+else:
+
 ```bash
-make test     # compile the library + run the suite
+cd examples && FGLPROFILE=/path/to/fglprofile ODATA_WRITE_DB=northwind \
+  FGLGUI=0 fglrun ../tests/write_test.42m
+```
+
+Result on 2026-12-09 (checks passed / failed): Genero 6.00.02: Informix, PostgreSQL,
+MariaDB and Oracle 289/0, SQLite 285/0 (the foreign-key checks do not apply);
+Genero 5.01.07: PostgreSQL, MariaDB and Oracle 289/0; Genero 5.01.01: PostgreSQL and
+MariaDB 289/0 (Oracle does not connect there). Informix on Genero 5 is not
+validated, see *Engine notes* above.
+
+```bash
+make test     # compile the library + run both suites
 make clean    # remove .42m
 ```
 
@@ -564,6 +871,11 @@ Verified end-to-end on **GAS 6.00.01** (standalone `httpdispatch`). Confirmed li
 - Combined options in one URL — `$filter`+`$expand`(nested `$select`)+`$orderby`+`$count`+`$top`, against single- and composite-key entities ✅
 - Both providers (SQL + function) over HTTP ✅
 - OData error envelopes with correct HTTP status (400/404/501) ✅
+- Writes (`POST` / `PATCH` / `PUT` / `DELETE`), verified on **GAS 6.00.05** with
+  `tests/gas_write_test.sh` (58 checks): `201` + `Location` + `OData-Version`,
+  `204`, `404` / `405` / `409` / `412` / `501`, authorization per operation,
+  lower-case request headers ✅. The 6.00.01 and 7.00.00 dispatchers answer `501`
+  to `PATCH` before the request reaches the program.
 
 **Deployment descriptor.** The `.xcf` files are gitignored (they bake in an
 absolute project path). Create `examples/resources/northwind.xcf` from this
@@ -606,12 +918,16 @@ wrapper) with `Content-Type: text/xml`, derived from the file extension.
 including Power BI; the body is well-formed CSDL.
 
 **Note on the `OData-Version` header:** the OData spec *recommends* (SHOULD, not
-MUST) that responses carry `OData-Version: 4.0`. The GAS REST engine does not
-expose response-header control to a `RegisterRestService` handler (there is no
-`WSBody`/output-header binding, and the `WSContext` dictionary is request-only),
-so the library cannot emit it from BDL. If a strict client requires it, inject it
-at the **GAS level** with an `<HTTP>` header rule in the dispatcher configuration
-(schema `header-type` in `cfcommon.xsd`):
+MUST) that responses carry `OData-Version: 4.0`. A `RegisterRestService` handler
+*can* set response headers on a **successful** response, by returning a value
+declared `ATTRIBUTES(WSHeader, WSName = "…")` (verified for `Location`, `ETag`,
+`OData-EntityId`, `OData-Version`), and the write endpoints do so. (An earlier
+version of this note said the engine exposed no response-header control; that was
+wrong.) The read endpoints do not send it yet, and no header can be attached to an
+**error** response (see the `405` / `Allow` limit under
+[Write operations](#write-operations-insert--update--delete)). If a strict client
+requires the header on reads, inject it at the **GAS level** with an `<HTTP>` header
+rule in the dispatcher configuration (schema `header-type` in `cfcommon.xsd`):
 
 ```xml
 <HTTP>
@@ -666,7 +982,15 @@ Those four checks fail identically on every Genero version.
   nested lambda, single-valued navigation-path comparisons, and `$apply`
   transformations beyond `filter`/`groupby`/`aggregate` (e.g. `compute`,
   `topcount`) or post-aggregation `$filter`
-- Write operations (POST/PATCH/PUT/DELETE) — read-only by design
+- Write follow-ups: ETag / `If-Match` concurrency, `$batch` change sets, `$metadata`
+  capability annotations, `OData-Version` on `GET`, serialising `Edm.Date`,
+  `Edm.DateTimeOffset` and `Edm.Boolean` reads in their ISO / `true`/`false` forms on
+  every engine, serialising `Edm.Int64` and `Edm.Decimal` reads beyond double
+  precision as JSON strings so that they survive a `GET` then `PUT`, and a run of the
+  write suite on Informix with Genero 5 and Client SDK
+  4.x (the write suite has been run live on Informix, PostgreSQL, MariaDB and Oracle
+  with Genero 6; see [Write operations](#write-operations-insert--update--delete)
+  for what is not supported)
 - OAuth2 (v1); v0 targets HTTP Basic + BDL access-control gating via `WSScope`
 
 **Platform limitation (not a roadmap item):**
