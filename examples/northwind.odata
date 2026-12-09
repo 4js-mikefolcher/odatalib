@@ -9,6 +9,9 @@
       "source": "customers",
       "key": "CustomerID",
       "pageSize": 50,
+      "insertable": true,
+      "updatable": true,
+      "deletable": true,
       "properties": [
         { "name": "CustomerID",  "column": "customer_id",  "type": "Edm.String", "key": true },
         { "name": "CompanyName", "column": "company_name", "type": "Edm.String" },

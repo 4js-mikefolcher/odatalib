@@ -21,7 +21,8 @@ PUBLIC TYPE T_ODataProperty RECORD
     name STRING,                                   # OData property name (wire)
     column STRING,                                 # backing DB column (sql provider)
     edmType STRING ATTRIBUTES(json_name = "type"), # Edm.String, Edm.Int32, ...
-    isKey BOOLEAN ATTRIBUTES(json_name = "key")    # part of the entity key?
+    isKey BOOLEAN ATTRIBUTES(json_name = "key"),   # part of the entity key?
+    readOnly BOOLEAN                               # writes: client value ignored (computed / generated)
 END RECORD
 
 # One join-key pair of a navigation property: a property on THIS entity (`from`)
@@ -49,6 +50,9 @@ PUBLIC TYPE T_ODataEntity RECORD
     source STRING,                                 # table/view (sql) or function id
     keyName STRING ATTRIBUTES(json_name = "key"),  # property name of the single key
     pageSize INTEGER,                              # server page size (0 -> default)
+    insertable BOOLEAN,                            # POST allowed? (default FALSE: read-only)
+    updatable BOOLEAN,                             # PATCH / PUT allowed? (default FALSE)
+    deletable BOOLEAN,                             # DELETE allowed? (default FALSE)
     properties DYNAMIC ARRAY OF T_ODataProperty,
     navigation DYNAMIC ARRAY OF T_ODataNavigation  # declared relationships (optional)
 END RECORD
@@ -214,7 +218,10 @@ PUBLIC TYPE T_ODataSubResponse RECORD
     status INTEGER,
     code STRING,
     message STRING,
-    body util.JSONObject
+    body util.JSONObject,
+    target STRING,              # error: the property at fault (optional)
+    allow STRING,               # 405: the Allow header value
+    location STRING             # 201: the Location / OData-EntityId URL
 END RECORD
 
 # One sub-request of a JSON batch ("requests" array element). Extra members the
@@ -279,3 +286,124 @@ PUBLIC TYPE T_ODataAuthFunc FUNCTION(
 # ---------------------------------------------------------------------------
 PUBLIC TYPE T_ODataProviderFunc FUNCTION(
     entity STRING, query T_ODataQuery) RETURNS T_ODataResult
+
+# ---------------------------------------------------------------------------
+# Write callbacks (insert / update / delete)
+#
+# Every write hook (before or after, any operation, any entity) has the SAME
+# function type and returns the SAME record, so a callback written for one hook
+# can be registered at any other. Hooks are registered with ODataWrite.register
+# and results are built with ODataWrite.proceed / reject / handled. The design
+# is in specs/write-design.md section 7.
+# ---------------------------------------------------------------------------
+
+# Write operations (T_ODataWriteContext.operation). PATCH is "update", PUT is
+# "replace", POST is "create".
+PUBLIC CONSTANT WRITE_OP_CREATE = "create"
+PUBLIC CONSTANT WRITE_OP_UPDATE = "update"
+PUBLIC CONSTANT WRITE_OP_REPLACE = "replace"
+PUBLIC CONSTANT WRITE_OP_DELETE = "delete"
+
+# Hook phases (T_ODataWriteContext.phase), in the order they run:
+#   BEFORE   ahead of the write: validate, default, derive, stamp, veto.
+#   EXECUTE  the write itself. With no hook registered the framework's generic
+#            INSERT / UPDATE / DELETE runs; a hook here OVERRIDES it (it
+#            returns WRITE_OUTCOME_HANDLED), or answers WRITE_OUTCOME_CONTINUE
+#            to fall back to the generic write for that request.
+#   AFTER    the change is made, still inside the transaction, before COMMIT.
+PUBLIC CONSTANT WRITE_PHASE_BEFORE = "before"
+PUBLIC CONSTANT WRITE_PHASE_EXECUTE = "execute"
+PUBLIC CONSTANT WRITE_PHASE_AFTER = "after"
+
+# Hook outcomes (T_ODataWriteResult.outcome).
+#   CONTINUE  carry on (EXECUTE: run the generic write).
+#   HANDLED   EXECUTE only: the hook performed the write; use result.entity.
+#             Treated as CONTINUE in the BEFORE and AFTER phases.
+#   REJECT    veto: roll back and answer with the status / code / message.
+PUBLIC CONSTANT WRITE_OUTCOME_CONTINUE = "continue"
+PUBLIC CONSTANT WRITE_OUTCOME_HANDLED = "handled"
+PUBLIC CONSTANT WRITE_OUTCOME_REJECT = "reject"
+
+# What the framework tells the hook. Everything runs inside the request's
+# transaction, on the same database connection.
+PUBLIC TYPE T_ODataWriteContext RECORD
+    entity STRING,              # entity set, e.g. "Customers"
+    operation STRING,           # WRITE_OP_*
+    phase STRING,               # WRITE_PHASE_*
+    keyText STRING,             # key as written in the URL (NULL on create, before)
+    keys DYNAMIC ARRAY OF T_ODataKeyPart,  # parsed key; on create/after, the new key
+    payload util.JSONObject,    # validated request body; BEFORE: edit it in place
+    current util.JSONObject,    # the stored entity before the change (NULL on create)
+    stored util.JSONObject,     # AFTER: the stored entity (NULL on delete)
+    auth T_ODataAuthContext     # the caller: user, scope, headers
+END RECORD
+
+# What the hook tells the framework: the one return type of every hook.
+# Build it with ODataWrite.proceed / reject / handled. An unset outcome is
+# treated as WRITE_OUTCOME_CONTINUE.
+PUBLIC TYPE T_ODataWriteResult RECORD
+    outcome STRING,             # WRITE_OUTCOME_* (default continue)
+    status INTEGER,             # reject: HTTP status 400..599 (default 400)
+    code STRING,                # reject: OData error code (default from status)
+    message STRING,             # reject: text for the client
+    target STRING,              # reject: the property at fault (optional)
+    entity util.JSONObject      # handled (EXECUTE): the entity as stored (required on create)
+END RECORD
+
+# The one write-callback signature. Parameter name MUST be `req`
+# (function-reference types are name-sensitive):
+#     FUNCTION name(req ODataTypes.T_ODataWriteContext)
+#         RETURNS ODataTypes.T_ODataWriteResult
+PUBLIC TYPE T_ODataWriteFunc FUNCTION(
+    req T_ODataWriteContext) RETURNS T_ODataWriteResult
+
+# ---------------------------------------------------------------------------
+# Write pipeline records (framework-internal; see ODataPayload, ODataSqlWriter
+# and ODataWrite)
+# ---------------------------------------------------------------------------
+
+# One write request as the pipeline sees it, after the HTTP layer has resolved
+# the entity set, parsed the key and read the headers.
+PUBLIC TYPE T_ODataWriteRequest RECORD
+    operation STRING,           # WRITE_OP_*
+    isKeyReq BOOLEAN,           # the URL addressed one entity, Set(key)
+    keyText STRING,             # the raw key text from the URL (diagnostics)
+    keyParts DYNAMIC ARRAY OF T_ODataKeyPart,
+    body util.JSONObject,       # the client's JSON body (create / update / replace)
+    ifMatch STRING,             # If-Match request header (NULL if absent)
+    ifNoneMatch STRING,         # If-None-Match request header (NULL if absent)
+    auth T_ODataAuthContext     # the caller (already authorised by the HTTP layer)
+END RECORD
+
+# Outcome of validating a client body into a writable payload.
+PUBLIC TYPE T_ODataPayloadResult RECORD
+    ok BOOLEAN,
+    status INTEGER,             # when NOT ok: 400 or 501
+    code STRING,
+    message STRING,
+    target STRING,              # the property at fault
+    payload util.JSONObject     # ok: property name -> canonical typed value
+END RECORD
+
+# Outcome of one generic SQL write (ODataSqlWriter).
+PUBLIC TYPE T_ODataSqlWriteResult RECORD
+    ok BOOLEAN,
+    status INTEGER,             # when NOT ok: HTTP status mapped from the sqlcode
+    code STRING,
+    message STRING,
+    target STRING,
+    rowsAffected INTEGER,       # NULL when nothing was executed
+    generatedKey STRING         # INSERT: sqlca.sqlerrd[2] (the SERIAL), else NULL
+END RECORD
+
+# Outcome of the whole write pipeline (ODataWrite.execute).
+PUBLIC TYPE T_ODataWriteOutcome RECORD
+    ok BOOLEAN,
+    status INTEGER,             # when NOT ok
+    code STRING,
+    message STRING,
+    target STRING,
+    allow STRING,               # 405: the methods the entity does allow
+    keys DYNAMIC ARRAY OF T_ODataKeyPart,  # create: the new entity's key
+    entity util.JSONObject      # create: the stored entity (the 201 body)
+END RECORD

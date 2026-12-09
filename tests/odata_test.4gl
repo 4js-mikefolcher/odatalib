@@ -20,8 +20,10 @@ IMPORT FGL com.fourjs.odatalib.ODataExpand
 IMPORT FGL com.fourjs.odatalib.ODataAuth
 IMPORT FGL com.fourjs.odatalib.ODataSerializer
 IMPORT FGL com.fourjs.odatalib.ODataFunctionProvider
+IMPORT FGL com.fourjs.odatalib.ODataWrite
 IMPORT FGL NorthwindCreate
 IMPORT FGL NorthwindFunctions
+IMPORT FGL WriteTestHooks
 
 DEFINE m_pass, m_fail INTEGER
 
@@ -52,6 +54,11 @@ MAIN
     CALL testLambda()
     CALL testApply()
     CALL testFunctionProvider()
+    CALL testWriteBuilders()
+    CALL testWriteRegistration()
+    CALL testWriteResolution()
+    CALL testWriteNormalise()
+    CALL testWriteContext()
     CALL testErrors()
     CALL testTopSkipBounds()
     CALL testExpandAuth()        # registers a global authorizer
@@ -287,6 +294,237 @@ FUNCTION testFunctionProvider()
         NULL)
     CALL checkTrue("function provider ok", r.ok)
     CALL checkTrue("CountrySummary has rows", r.rows.getLength() > 0)
+END FUNCTION
+
+# ---------------------------------------------------------------------------
+# Write callbacks: the one signature, the result builders, and ODataWrite.invoke
+# ---------------------------------------------------------------------------
+
+FUNCTION testWriteBuilders()
+    DEFINE res ODataTypes.T_ODataWriteResult
+    DEFINE o util.JSONObject
+
+    LET res = ODataWrite.proceed()
+    CALL checkStr("proceed outcome", res.outcome, ODataTypes.WRITE_OUTCOME_CONTINUE)
+
+    LET res = ODataWrite.reject(409, "Conflict", "msg", "Country")
+    CALL checkStr("reject outcome", res.outcome, ODataTypes.WRITE_OUTCOME_REJECT)
+    CALL checkInt("reject status", res.status, 409)
+    CALL checkStr("reject code", res.code, "Conflict")
+    CALL checkStr("reject message", res.message, "msg")
+    CALL checkStr("reject target", res.target, "Country")
+
+    LET o = util.JSONObject.create()
+    LET res = ODataWrite.handled(o)
+    CALL checkStr("handled outcome", res.outcome, ODataTypes.WRITE_OUTCOME_HANDLED)
+    CALL checkTrue("handled carries the entity", res.entity IS NOT NULL)
+END FUNCTION
+
+FUNCTION testWriteRegistration()
+    DEFINE before, after STRING
+
+    LET before = ODataTypes.WRITE_PHASE_BEFORE
+    LET after = ODataTypes.WRITE_PHASE_AFTER
+    CALL ODataWrite.clearHooks()
+
+    CALL checkTrue("register default hook", ODataWrite.register("Customers",
+        before, NULL, FUNCTION WriteTestHooks.hookContinue))
+    CALL checkTrue("register per-operation hook", ODataWrite.register("Customers",
+        before, ODataTypes.WRITE_OP_DELETE, FUNCTION WriteTestHooks.hookContinue))
+    CALL checkTrue("register after hook", ODataWrite.register("Customers",
+        after, NULL, FUNCTION WriteTestHooks.hookContinue))
+    CALL checkTrue("register again replaces", ODataWrite.register("Customers",
+        before, NULL, FUNCTION WriteTestHooks.hookContinue))
+    CALL checkTrue("register an EXECUTE (override) hook", ODataWrite.register("Customers",
+        ODataTypes.WRITE_PHASE_EXECUTE, ODataTypes.WRITE_OP_DELETE,
+        FUNCTION WriteTestHooks.hookHandledNone))
+
+    # A typo must be refused, not silently registered as a hook that never fires.
+    CALL checkTrue("register refuses an unknown phase", NOT ODataWrite.register(
+        "Customers", "befor", NULL, FUNCTION WriteTestHooks.hookContinue))
+    CALL checkTrue("register refuses an unknown operation", NOT ODataWrite.register(
+        "Customers", before, "insert", FUNCTION WriteTestHooks.hookContinue))
+    CALL checkTrue("register refuses an empty entity", NOT ODataWrite.register(
+        "", before, NULL, FUNCTION WriteTestHooks.hookContinue))
+    CALL checkTrue("register refuses a NULL entity", NOT ODataWrite.register(
+        NULL, before, NULL, FUNCTION WriteTestHooks.hookContinue))
+
+    CALL checkTrue("hasHook: exact operation", ODataWrite.hasHook("Customers",
+        before, ODataTypes.WRITE_OP_DELETE))
+    CALL checkTrue("hasHook: falls back to the default", ODataWrite.hasHook("Customers",
+        before, ODataTypes.WRITE_OP_CREATE))
+    CALL checkTrue("hasHook: other entity has none", NOT ODataWrite.hasHook("Orders",
+        before, ODataTypes.WRITE_OP_CREATE))
+    CALL checkTrue("hasHook: refused registrations left nothing", NOT ODataWrite.hasHook(
+        "Customers", "befor", NULL))
+
+    CALL ODataWrite.clearHooks()
+    CALL checkTrue("clearHooks empties the registry", NOT ODataWrite.hasHook("Customers",
+        before, NULL))
+END FUNCTION
+
+# Exactly one hook runs per phase: the exact operation's if registered, else the
+# entity default; nothing registered means continue.
+FUNCTION testWriteResolution()
+    DEFINE req ODataTypes.T_ODataWriteContext
+    DEFINE res ODataTypes.T_ODataWriteResult
+
+    CALL ODataWrite.clearHooks()
+    LET req.entity = "Customers"
+    LET req.phase = ODataTypes.WRITE_PHASE_BEFORE
+    LET req.operation = ODataTypes.WRITE_OP_CREATE
+    LET res = ODataWrite.invoke(req)
+    CALL checkStr("no hook registered -> continue", res.outcome,
+        ODataTypes.WRITE_OUTCOME_CONTINUE)
+
+    CALL checkTrue("register default", ODataWrite.register("Customers",
+        ODataTypes.WRITE_PHASE_BEFORE, NULL, FUNCTION WriteTestHooks.hookDefault))
+    CALL checkTrue("register delete", ODataWrite.register("Customers",
+        ODataTypes.WRITE_PHASE_BEFORE, ODataTypes.WRITE_OP_DELETE,
+        FUNCTION WriteTestHooks.hookDelete))
+
+    LET res = ODataWrite.invoke(req)
+    CALL checkStr("create uses the default hook", res.message, "default hook")
+    LET req.operation = ODataTypes.WRITE_OP_UPDATE
+    LET res = ODataWrite.invoke(req)
+    CALL checkStr("update uses the default hook", res.message, "default hook")
+    LET req.operation = ODataTypes.WRITE_OP_DELETE
+    LET res = ODataWrite.invoke(req)
+    CALL checkStr("delete uses its own hook, not the default", res.message, "delete hook")
+
+    # The after phase has its own slot; nothing registered there.
+    LET req.phase = ODataTypes.WRITE_PHASE_AFTER
+    LET res = ODataWrite.invoke(req)
+    CALL checkStr("after phase is independent", res.outcome,
+        ODataTypes.WRITE_OUTCOME_CONTINUE)
+
+    # Another entity set is unaffected.
+    LET req.phase = ODataTypes.WRITE_PHASE_BEFORE
+    LET req.entity = "Orders"
+    LET res = ODataWrite.invoke(req)
+    CALL checkStr("other entity -> continue", res.outcome,
+        ODataTypes.WRITE_OUTCOME_CONTINUE)
+    CALL ODataWrite.clearHooks()
+END FUNCTION
+
+# Every way a hook can answer comes out of invoke in the one shape the pipeline
+# expects, including the ways that break the contract.
+FUNCTION testWriteNormalise()
+    DEFINE req ODataTypes.T_ODataWriteContext
+    DEFINE res ODataTypes.T_ODataWriteResult
+
+    CALL ODataWrite.clearHooks()
+    LET req.entity = "Customers"
+    LET req.phase = ODataTypes.WRITE_PHASE_BEFORE
+    LET req.operation = ODataTypes.WRITE_OP_UPDATE
+
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookContinue)
+    CALL checkStr("continue", res.outcome, ODataTypes.WRITE_OUTCOME_CONTINUE)
+
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookUnset)
+    CALL checkStr("outcome NULL -> continue", res.outcome,
+        ODataTypes.WRITE_OUTCOME_CONTINUE)
+
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookRejectBare)
+    CALL checkStr("bare reject outcome", res.outcome, ODataTypes.WRITE_OUTCOME_REJECT)
+    CALL checkInt("bare reject status defaults to 400", res.status, 400)
+    CALL checkStr("bare reject code from status", res.code, "BadRequest")
+    CALL checkTrue("bare reject gets a message", res.message IS NOT NULL)
+
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookRejectConflict)
+    CALL checkInt("409 reject status kept", res.status, 409)
+    CALL checkStr("409 reject code from status", res.code, "Conflict")
+    CALL checkStr("409 reject message kept", res.message, "The customer has open orders")
+    CALL checkStr("409 reject target kept", res.target, "Country")
+
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookRejectCoded)
+    CALL checkInt("coded reject status kept", res.status, 422)
+    CALL checkStr("explicit code kept", res.code, "Unprocessable")
+
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookRejectBadStatus)
+    CALL checkStr("bad status is a reject", res.outcome, ODataTypes.WRITE_OUTCOME_REJECT)
+    CALL checkInt("bad status becomes 500", res.status, 500)
+    CALL checkStr("bad status code", res.code, "InternalError")
+
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookUnknownOutcome)
+    CALL checkInt("unknown outcome becomes 500", res.status, 500)
+    CALL checkStr("unknown outcome is a reject", res.outcome,
+        ODataTypes.WRITE_OUTCOME_REJECT)
+
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookFault)
+    CALL checkStr("fault is a reject", res.outcome, ODataTypes.WRITE_OUTCOME_REJECT)
+    CALL checkInt("fault becomes 500", res.status, 500)
+    CALL checkStr("fault code", res.code, "InternalError")
+    CALL checkTrue("fault message names the entity",
+        res.message.getIndexOf("'Customers'", 1) > 0)
+    CALL checkTrue("fault message says it was a runtime error",
+        res.message.getIndexOf("runtime error", 1) > 0)
+
+    # handled means something only in the EXECUTE phase: there, update / delete
+    # need no entity and a create must return one.
+    LET req.phase = ODataTypes.WRITE_PHASE_EXECUTE
+    LET req.operation = ODataTypes.WRITE_OP_UPDATE
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookHandledNone)
+    CALL checkStr("EXECUTE handled update without entity", res.outcome,
+        ODataTypes.WRITE_OUTCOME_HANDLED)
+    LET req.operation = ODataTypes.WRITE_OP_CREATE
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookHandledNone)
+    CALL checkStr("EXECUTE handled create without entity is refused", res.outcome,
+        ODataTypes.WRITE_OUTCOME_REJECT)
+    CALL checkInt("EXECUTE handled create without entity is 500", res.status, 500)
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookHandled)
+    CALL checkStr("EXECUTE handled create with entity", res.outcome,
+        ODataTypes.WRITE_OUTCOME_HANDLED)
+    CALL checkTrue("EXECUTE handled create entity passed through", res.entity IS NOT NULL)
+
+    # In BEFORE and AFTER, handled is just continue.
+    LET req.phase = ODataTypes.WRITE_PHASE_BEFORE
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookHandled)
+    CALL checkStr("handled in the BEFORE phase is continue", res.outcome,
+        ODataTypes.WRITE_OUTCOME_CONTINUE)
+    LET req.phase = ODataTypes.WRITE_PHASE_AFTER
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookHandled)
+    CALL checkStr("handled in the AFTER phase is continue", res.outcome,
+        ODataTypes.WRITE_OUTCOME_CONTINUE)
+    CALL ODataWrite.clearHooks()
+END FUNCTION
+
+# The hook receives the context intact and can edit the payload in place.
+FUNCTION testWriteContext()
+    DEFINE req ODataTypes.T_ODataWriteContext
+    DEFINE res ODataTypes.T_ODataWriteResult
+
+    CALL ODataWrite.clearHooks()
+    LET req.entity = "Orders"
+    LET req.phase = ODataTypes.WRITE_PHASE_AFTER
+    LET req.operation = ODataTypes.WRITE_OP_REPLACE
+    LET req.keyText = "10248"
+    LET req.keys[1].name = "OrderID"
+    LET req.keys[1].value = "10248"
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookEcho)
+    CALL checkStr("hook sees the context", res.message, "Orders|after|replace|10248|1")
+
+    LET req.phase = ODataTypes.WRITE_PHASE_BEFORE
+    LET req.operation = ODataTypes.WRITE_OP_CREATE
+    LET req.payload = util.JSONObject.create()
+    LET req.auth.user = "alice"
+    LET res = runHook(req, FUNCTION WriteTestHooks.hookStamp)
+    CALL checkStr("stamping hook continues", res.outcome,
+        ODataTypes.WRITE_OUTCOME_CONTINUE)
+    CALL checkStr("payload edited in place by the hook", req.payload.get("CreatedBy"),
+        "alice")
+    CALL ODataWrite.clearHooks()
+END FUNCTION
+
+# Register fn as the default hook for req's entity and phase, then run it.
+FUNCTION runHook(
+    req ODataTypes.T_ODataWriteContext, fn ODataTypes.T_ODataWriteFunc)
+    RETURNS ODataTypes.T_ODataWriteResult
+    DEFINE ok BOOLEAN
+    CALL ODataWrite.clearHooks()
+    LET ok = ODataWrite.register(req.entity, req.phase, NULL, fn)
+    CALL checkTrue("runHook registers", ok)
+    RETURN ODataWrite.invoke(req)
 END FUNCTION
 
 FUNCTION testErrors()

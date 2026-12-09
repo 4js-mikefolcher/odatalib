@@ -257,6 +257,39 @@ PUBLIC FUNCTION buildKeyFilters(
     RETURN filters, TRUE, NULL
 END FUNCTION
 
+#+ TRUE when a property is flagged "readOnly". An absent flag is NULL in the
+#+ loaded schema, and NOT NULL is NULL (not TRUE) in BDL, so callers must not
+#+ write `NOT prop.readOnly`; use this instead.
+PUBLIC FUNCTION isReadOnly(prop ODataTypes.T_ODataProperty) RETURNS BOOLEAN
+    IF prop.readOnly IS NULL THEN
+        RETURN FALSE
+    END IF
+    RETURN prop.readOnly
+END FUNCTION
+
+#+ The key property the DATABASE generates on insert (a SERIAL / identity
+#+ column), or NULL when there is none. By convention that is the entity's only
+#+ key property, flagged "readOnly", with an integral Edm type: the client does
+#+ not supply it, and the writer reads it back from the driver after the INSERT.
+PUBLIC FUNCTION generatedKeyProperty(entity ODataTypes.T_ODataEntity) RETURNS STRING
+    DEFINE kp DYNAMIC ARRAY OF STRING
+    DEFINE prop ODataTypes.T_ODataProperty
+    DEFINE found BOOLEAN
+    LET kp = keyProperties(entity)
+    IF kp.getLength() != 1 THEN
+        RETURN NULL
+    END IF
+    CALL findProperty(entity, kp[1]) RETURNING prop.*, found
+    IF NOT found OR NOT isReadOnly(prop) THEN
+        RETURN NULL
+    END IF
+    IF prop.edmType == "Edm.Int16" OR prop.edmType == "Edm.Int32"
+        OR prop.edmType == "Edm.Int64" THEN
+        RETURN kp[1]
+    END IF
+    RETURN NULL
+END FUNCTION
+
 #+ Render a key predicate for diagnostics, e.g. "OrderID=10248,ProductID=11" or
 #+ the bare value for an unnamed single key.
 PUBLIC FUNCTION keyDescription(

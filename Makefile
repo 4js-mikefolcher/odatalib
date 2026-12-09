@@ -20,11 +20,16 @@
 #
 # The richer PostgreSQL suite (examples/PgSmokeTest) is run manually; see README.
 
+# ODataSqlWriter reads sqlca.sqlerrd (the generated key and the affected-row
+# count; there is no standard API for either). Genero 5 flags that under -Wstdsql
+# (-8059, "vendor proprietary SQL syntax"), so that one module is built with
+# -Wno-stdsql. Every other warning stays on for it.
 LIB_DIR  := com/fourjs/odatalib
 LIB_MODS := ODataTypes ODataError ODataAuth ODataConfig ODataQuery \
             ODataSerializer ODataSqlProvider ODataFunctionProvider \
-            ODataExpand ODataProvider ODataService
-EX_MODS  := NorthwindFunctions NorthwindCreate
+            ODataPayload ODataSqlWriter ODataWrite ODataExpand \
+            ODataProvider ODataService
+EX_MODS  := NorthwindFunctions NorthwindCreate NorthwindRules
 
 # Library + example helpers + tests must all resolve via FGLLDPATH.
 export FGLLDPATH := $(CURDIR):$(CURDIR)/examples:$(CURDIR)/tests
@@ -45,7 +50,8 @@ all: compile
 compile:
 	@for m in $(LIB_MODS); do \
 	    echo "  fglcomp $$m"; \
-	    fglcomp -M -Wall $(LIB_DIR)/$$m.4gl || exit 1; \
+	    case $$m in ODataSqlWriter) w="-Wno-stdsql";; *) w="";; esac; \
+	    fglcomp -M -Wall $$w $(LIB_DIR)/$$m.4gl || exit 1; \
 	done
 	@echo "library compiled."
 
@@ -56,9 +62,12 @@ examples: compile
 	done
 
 test: examples
-	@( cd tests && fglcomp -M odata_test.4gl ) || exit 1
+	@( cd tests && fglcomp -M WriteTestHooks.4gl && fglcomp -M WriteTestRules.4gl \
+	    && fglcomp -M odata_test.4gl && fglcomp -M write_test.4gl ) || exit 1
 	@echo "running regression suite (in-memory SQLite)..."
 	@cd examples && FGLGUI=0 TERM=xterm fglrun ../tests/odata_test.42m
+	@echo "running write suite (in-memory SQLite)..."
+	@cd examples && FGLGUI=0 TERM=xterm fglrun ../tests/write_test.42m
 
 test-portability: examples
 	@( cd tests && fglcomp -M portability_test.4gl ) || exit 1

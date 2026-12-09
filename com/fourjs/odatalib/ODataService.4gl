@@ -9,10 +9,16 @@
 #     CALL ODataService.run()
 #
 # Endpoints (relative to the GAS service base URL):
-#     GET  /                       -> service document (entity-set listing)
-#     GET  /$metadata              -> CSDL metadata (application/xml)
-#     GET  /{entitySet}            -> entity collection (+ $-query options)
-#     GET  /{entitySet}({key})     -> single entity by key
+#     GET    /                       -> service document (entity-set listing)
+#     GET    /$metadata              -> CSDL metadata (application/xml)
+#     GET    /{entitySet}            -> entity collection (+ $-query options)
+#     GET    /{entitySet}({key})     -> single entity by key
+#     POST   /{entitySet}            -> create (201, Location, the new entity)
+#     PATCH  /{entitySet}({key})     -> update, merge semantics (204)
+#     PUT    /{entitySet}({key})     -> replace (204)
+#     DELETE /{entitySet}({key})     -> delete (204)
+# The write verbs apply only to entity sets that opt in ("insertable" /
+# "updatable" / "deletable" in the .odata) and run the ODataWrite pipeline.
 #
 # ROUTING (verified on GAS 6.00.01): the literal paths "/" and "/$metadata"
 # take precedence over the "/{entitySet}" placeholder. The OData key predicate
@@ -33,6 +39,10 @@ IMPORT FGL com.fourjs.odatalib.ODataExpand
 IMPORT FGL com.fourjs.odatalib.ODataSerializer
 IMPORT FGL com.fourjs.odatalib.ODataError
 IMPORT FGL com.fourjs.odatalib.ODataAuth
+IMPORT FGL com.fourjs.odatalib.ODataWrite
+
+# OData-Version sent on write responses.
+CONSTANT ODATA_VERSION = "4.0"
 
 # Request context (engine keys + headers). Must be PRIVATE modular with the
 # plural ATTRIBUTES(WSContext).
@@ -336,6 +346,115 @@ PUBLIC FUNCTION getNavigation(
 END FUNCTION
 
 # ---------------------------------------------------------------------------
+# Write endpoints (insert / update / replace / delete)
+#
+# All four share the single-segment route of the GET functions, so the key stays
+# inside the segment ("Customers('ALFKI')"). Success statuses are static per
+# function (WSRetCode); an error is raised with SetRestError, which overrides
+# them (verified: a 400 from a function declared 201). PATCH cannot return a body
+# (the compiler rejects it), so it answers 204; that is a valid answer to
+# "Prefer: return=minimal" and the spec lets a service ignore any preference.
+# PATCH needs a GAS whose dispatcher passes it through (6.00.05 does; 6.00.01
+# and 7.00.00 answer 501 before reaching the program). Known limit: a 405 cannot
+# carry an Allow header (BDL cannot attach one to an error response), so the
+# allowed methods are listed in the error message instead.
+# ---------------------------------------------------------------------------
+
+#+ Create an entity (OData insert): 201 with the stored entity, Location and
+#+ OData-EntityId.
+PUBLIC FUNCTION createEntity(
+    entitySet STRING ATTRIBUTES(WSParam),
+    body util.JSONObject,
+    hScopes STRING ATTRIBUTES(WSHeader, WSOptional, WSName = "X-OData-Scopes"),
+    hUser STRING ATTRIBUTES(WSHeader, WSOptional, WSName = "X-OData-User"))
+    ATTRIBUTES(WSPost,
+        WSPath = "/{entitySet}",
+        WSRetCode = "201",
+        WSDescription = "Create an entity (OData insert)")
+    RETURNS (util.JSONObject ATTRIBUTES(WSMedia = "application/json"),
+        STRING ATTRIBUTES(WSHeader, WSName = "Location"),
+        STRING ATTRIBUTES(WSHeader, WSName = "OData-EntityId"),
+        STRING ATTRIBUTES(WSHeader, WSName = "OData-Version"))
+    DEFINE name, keyVal STRING
+    DEFINE isKeyReq BOOLEAN
+    DEFINE sub ODataTypes.T_ODataSubResponse
+
+    CALL splitEntityKey(entitySet) RETURNING name, keyVal, isKeyReq
+    CALL dispatchWrite(ODataTypes.WRITE_OP_CREATE, name, keyVal, isKeyReq, body,
+            hScopes, hUser, serviceBaseUrl())
+        RETURNING sub.*
+    IF sub.status >= 400 THEN
+        CALL ODataError.raiseTarget(sub.status, sub.code, sub.message, sub.target)
+        RETURN NULL, NULL, NULL, NULL
+    END IF
+    RETURN sub.body, sub.location, sub.location, ODATA_VERSION
+END FUNCTION
+
+#+ Update an entity (OData PATCH): the properties in the body are changed, the
+#+ rest are left alone. 204 on success.
+PUBLIC FUNCTION patchEntity(
+    entitySet STRING ATTRIBUTES(WSParam),
+    body util.JSONObject,
+    hScopes STRING ATTRIBUTES(WSHeader, WSOptional, WSName = "X-OData-Scopes"),
+    hUser STRING ATTRIBUTES(WSHeader, WSOptional, WSName = "X-OData-User"))
+    ATTRIBUTES(WSPatch,
+        WSPath = "/{entitySet}",
+        WSRetCode = "204",
+        WSDescription = "Update an entity (OData PATCH, merge)")
+    RETURNS (STRING ATTRIBUTES(WSHeader, WSName = "OData-Version"))
+    RETURN writeNoContent(ODataTypes.WRITE_OP_UPDATE, entitySet, body, hScopes, hUser)
+END FUNCTION
+
+#+ Replace an entity (OData PUT): the properties the body leaves out are set to
+#+ NULL. 204 on success.
+PUBLIC FUNCTION replaceEntity(
+    entitySet STRING ATTRIBUTES(WSParam),
+    body util.JSONObject,
+    hScopes STRING ATTRIBUTES(WSHeader, WSOptional, WSName = "X-OData-Scopes"),
+    hUser STRING ATTRIBUTES(WSHeader, WSOptional, WSName = "X-OData-User"))
+    ATTRIBUTES(WSPut,
+        WSPath = "/{entitySet}",
+        WSRetCode = "204",
+        WSDescription = "Replace an entity (OData PUT)")
+    RETURNS (STRING ATTRIBUTES(WSHeader, WSName = "OData-Version"))
+    RETURN writeNoContent(ODataTypes.WRITE_OP_REPLACE, entitySet, body, hScopes, hUser)
+END FUNCTION
+
+#+ Delete an entity (OData DELETE). 204 on success.
+PUBLIC FUNCTION deleteEntity(
+    entitySet STRING ATTRIBUTES(WSParam),
+    hScopes STRING ATTRIBUTES(WSHeader, WSOptional, WSName = "X-OData-Scopes"),
+    hUser STRING ATTRIBUTES(WSHeader, WSOptional, WSName = "X-OData-User"))
+    ATTRIBUTES(WSDelete,
+        WSPath = "/{entitySet}",
+        WSRetCode = "204",
+        WSDescription = "Delete an entity (OData DELETE)")
+    RETURNS (STRING ATTRIBUTES(WSHeader, WSName = "OData-Version"))
+    DEFINE nobody util.JSONObject
+    RETURN writeNoContent(ODataTypes.WRITE_OP_DELETE, entitySet, nobody, hScopes, hUser)
+END FUNCTION
+
+#+ Shared body of PATCH / PUT / DELETE: run the write and answer 204 (returning
+#+ the OData-Version header value) or raise the error.
+PRIVATE FUNCTION writeNoContent(
+    operation STRING, entitySet STRING, body util.JSONObject,
+    hScopes STRING, hUser STRING) RETURNS STRING
+    DEFINE name, keyVal STRING
+    DEFINE isKeyReq BOOLEAN
+    DEFINE sub ODataTypes.T_ODataSubResponse
+
+    CALL splitEntityKey(entitySet) RETURNING name, keyVal, isKeyReq
+    CALL dispatchWrite(operation, name, keyVal, isKeyReq, body,
+            hScopes, hUser, serviceBaseUrl())
+        RETURNING sub.*
+    IF sub.status >= 400 THEN
+        CALL ODataError.raiseTarget(sub.status, sub.code, sub.message, sub.target)
+        RETURN NULL
+    END IF
+    RETURN ODATA_VERSION
+END FUNCTION
+
+# ---------------------------------------------------------------------------
 # Shared request core (non-raising) — used by the direct GET and by $batch
 # ---------------------------------------------------------------------------
 
@@ -526,6 +645,22 @@ END FUNCTION
 #+ envelope object so it can be echoed inside a batch response.
 PRIVATE FUNCTION subErr(status INTEGER, code STRING, message STRING)
     RETURNS ODataTypes.T_ODataSubResponse
+    DEFINE none STRING
+    LET none = NULL
+    RETURN subErrTarget(status, code, message, none)
+END FUNCTION
+
+#+ An error sub-response whose HTTP status is derived from the framework code.
+PRIVATE FUNCTION subErrCode(code STRING, message STRING)
+    RETURNS ODataTypes.T_ODataSubResponse
+    RETURN subErr(ODataError.httpStatusFor(code), code, message)
+END FUNCTION
+
+#+ An error sub-response that also names the property at fault (the OData error
+#+ "target"); a NULL target gives the plain {code, message} envelope.
+PRIVATE FUNCTION subErrTarget(
+    status INTEGER, code STRING, message STRING, target STRING)
+    RETURNS ODataTypes.T_ODataSubResponse
     DEFINE r ODataTypes.T_ODataSubResponse
     DEFINE err util.JSONObject
     LET r.status = status
@@ -534,15 +669,114 @@ PRIVATE FUNCTION subErr(status INTEGER, code STRING, message STRING)
     LET err = util.JSONObject.create()
     CALL err.put("code", code)
     CALL err.put("message", message)
+    IF target IS NOT NULL AND target.getLength() > 0 THEN
+        LET r.target = target
+        CALL err.put("target", target)
+    END IF
     LET r.body = util.JSONObject.create()
     CALL r.body.put("error", err)
     RETURN r
 END FUNCTION
 
-#+ An error sub-response whose HTTP status is derived from the framework code.
-PRIVATE FUNCTION subErrCode(code STRING, message STRING)
+#+ Exception boundary around the write core, as dispatchGet is for reads. The
+#+ pipeline (ODataWrite.execute) has its own boundary that rolls the transaction
+#+ back; this one covers what happens before it (authorization, key parsing).
+PRIVATE FUNCTION dispatchWrite(
+    operation STRING, name STRING, keyVal STRING, isKeyReq BOOLEAN,
+    body util.JSONObject, hScopes STRING, hUser STRING, baseUrl STRING)
     RETURNS ODataTypes.T_ODataSubResponse
-    RETURN subErr(ODataError.httpStatusFor(code), code, message)
+    DEFINE sub ODataTypes.T_ODataSubResponse
+    DEFINE errNo INTEGER
+    TRY
+        LET sub = dispatchWriteCore(operation, name, keyVal, isKeyReq, body,
+            hScopes, hUser, baseUrl)
+    CATCH
+        LET errNo = status
+        RETURN subErr(500, "InternalError",
+            SFMT("Unhandled error writing '%1' (status %2)", name, errNo))
+    END TRY
+    RETURN sub
+END FUNCTION
+
+#+ Handle one write request and RETURN its outcome instead of raising it, like
+#+ dispatchGetCore: authorize (create / update / delete), find the entity set,
+#+ then hand over to ODataWrite.execute, which gates the method, checks the
+#+ preconditions, validates the body and runs the transaction. A success is
+#+ 201 with the new entity and its Location (create) or 204 with no body.
+PRIVATE FUNCTION dispatchWriteCore(
+    operation STRING, name STRING, keyVal STRING, isKeyReq BOOLEAN,
+    body util.JSONObject, hScopes STRING, hUser STRING, baseUrl STRING)
+    RETURNS ODataTypes.T_ODataSubResponse
+    DEFINE ent ODataTypes.T_ODataEntity
+    DEFINE found BOOLEAN
+    DEFINE authCtx ODataTypes.T_ODataAuthContext
+    DEFINE authRes ODataTypes.T_ODataAuthResult
+    DEFINE wr ODataTypes.T_ODataWriteRequest
+    DEFINE outcome ODataTypes.T_ODataWriteOutcome
+    DEFINE result ODataTypes.T_ODataResult
+    DEFINE sub ODataTypes.T_ODataSubResponse
+    DEFINE authOp, msg STRING
+
+    # Authorization first, on the requested name, so a denial does not reveal
+    # which entity sets exist. PATCH and PUT are both "update".
+    CASE operation
+        WHEN ODataTypes.WRITE_OP_CREATE
+            LET authOp = "create"
+        WHEN ODataTypes.WRITE_OP_DELETE
+            LET authOp = "delete"
+        OTHERWISE
+            LET authOp = "update"
+    END CASE
+    LET authCtx = buildAuthContext(name, authOp, keyVal, hScopes, hUser)
+    LET authRes = ODataAuth.authorize(authCtx)
+    IF NOT authRes.allowed THEN
+        IF authRes.status == 401 THEN
+            RETURN subErr(401, "Unauthorized",
+                NVL(authRes.message, "Authentication required"))
+        END IF
+        RETURN subErr(403, "Forbidden", NVL(authRes.message, "Access denied"))
+    END IF
+
+    CALL ODataConfig.findEntity(name) RETURNING ent.*, found
+    IF NOT found THEN
+        RETURN subErrCode("NotFound", SFMT("Entity set '%1' not found", name))
+    END IF
+
+    LET wr.operation = operation
+    LET wr.isKeyReq = isKeyReq
+    LET wr.keyText = keyVal
+    IF isKeyReq THEN
+        LET wr.keyParts = parseKeyPredicate(keyVal)
+    END IF
+    LET wr.body = body
+    LET wr.ifMatch = headerValue("If-Match")
+    LET wr.ifNoneMatch = headerValue("If-None-Match")
+    LET wr.auth = authCtx
+
+    LET outcome = ODataWrite.execute(ent, wr)
+    IF NOT outcome.ok THEN
+        LET msg = outcome.message
+        IF outcome.allow IS NOT NULL THEN
+            # A 405 should carry an Allow header; BDL cannot attach one to an
+            # error response, so the allowed methods go into the message.
+            LET msg = msg || ". Allowed methods: " || outcome.allow
+        END IF
+        LET sub = subErrTarget(outcome.status, outcome.code, msg, outcome.target)
+        LET sub.allow = outcome.allow
+        RETURN sub
+    END IF
+
+    IF operation == ODataTypes.WRITE_OP_CREATE THEN
+        LET result.ok = TRUE
+        LET result.rows = util.JSONArray.create()
+        CALL result.rows.put(1, outcome.entity)
+        LET sub.status = 201
+        LET sub.body = ODataSerializer.buildEntity(baseUrl, name, result)
+        LET sub.location = entityUrl(baseUrl, ent, outcome.keys)
+        RETURN sub
+    END IF
+    LET sub.status = 204
+    RETURN sub
 END FUNCTION
 
 #+ Exception boundary around the navigation core — see dispatchGet for what
@@ -752,9 +986,9 @@ PUBLIC FUNCTION batch(req ODataTypes.T_ODataBatchRequest)
     FOR i = 1 TO req.requests.getLength()
         LET mverb = req.requests[i].method
         IF mverb IS NULL OR mverb.toUpperCase() != "GET" THEN
-            # read-only service: only GET sub-requests are allowed.
+            # only GET sub-requests are supported (no change sets yet).
             LET sub = subErr(405, "MethodNotAllowed",
-                SFMT("Method '%1' is not allowed (read-only service)", mverb))
+                SFMT("Method '%1' is not supported inside $batch (only GET); send it directly", mverb))
         ELSE
             CALL dispatchBatchUrl(req.requests[i].url) RETURNING sub.*
         END IF
@@ -879,6 +1113,62 @@ PRIVATE FUNCTION serviceBaseUrl() RETURNS STRING
         LET u = u.subString(1, u.getLength() - 1)
     END IF
     RETURN u
+END FUNCTION
+
+#+ A request header value by name, ignoring case. GAS hands the headers to the
+#+ program under the names exactly as the client sent them, so ctx["If-Match"]
+#+ misses "if-match"; HTTP header names are case-insensitive, so scan the keys.
+PRIVATE FUNCTION headerValue(headerName STRING) RETURNS STRING
+    DEFINE names DYNAMIC ARRAY OF STRING
+    DEFINE i INTEGER
+    LET names = ctx.getKeys()
+    FOR i = 1 TO names.getLength()
+        IF names[i].toLowerCase() == headerName.toLowerCase() THEN
+            RETURN ctx[names[i]]
+        END IF
+    END FOR
+    RETURN NULL
+END FUNCTION
+
+#+ The canonical URL of an entity from its key: baseUrl/Set('ALFKI') for a single
+#+ key, baseUrl/Set(OrderID=1,ProductID=2) for a composite key. String keys are
+#+ single-quoted with ' doubled; every value is percent-encoded.
+PRIVATE FUNCTION entityUrl(
+    baseUrl STRING, entity ODataTypes.T_ODataEntity,
+    keys DYNAMIC ARRAY OF ODataTypes.T_ODataKeyPart) RETURNS STRING
+    DEFINE buf base.StringBuffer
+    DEFINE i INTEGER
+    LET buf = base.StringBuffer.create()
+    FOR i = 1 TO keys.getLength()
+        IF i > 1 THEN
+            CALL buf.append(",")
+        END IF
+        IF keys.getLength() > 1 THEN
+            CALL buf.append(keys[i].name)
+            CALL buf.append("=")
+        END IF
+        CALL buf.append(keyLiteral(entity, keys[i]))
+    END FOR
+    RETURN SFMT("%1/%2(%3)", baseUrl, entity.name, buf.toString())
+END FUNCTION
+
+#+ One key value as a URL literal: quoted for a string, bare for a number, a
+#+ boolean, a date or a GUID.
+PRIVATE FUNCTION keyLiteral(
+    entity ODataTypes.T_ODataEntity, part ODataTypes.T_ODataKeyPart) RETURNS STRING
+    DEFINE prop ODataTypes.T_ODataProperty
+    DEFINE found BOOLEAN
+    DEFINE propName, v STRING
+    LET propName = part.name
+    IF propName IS NULL OR propName.getLength() == 0 THEN
+        LET propName = ODataConfig.keyProperties(entity)[1]
+    END IF
+    CALL ODataConfig.findProperty(entity, propName) RETURNING prop.*, found
+    LET v = part.value
+    IF prop.edmType IS NULL OR prop.edmType == "Edm.String" THEN
+        RETURN "'" || util.Strings.urlEncode(v.replaceAll("'", "''")) || "'"
+    END IF
+    RETURN util.Strings.urlEncode(v)
 END FUNCTION
 
 # ---------------------------------------------------------------------------

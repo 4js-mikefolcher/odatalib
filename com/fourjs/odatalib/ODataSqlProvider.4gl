@@ -1153,7 +1153,10 @@ PRIVATE FUNCTION badLiteral(val STRING, want STRING) RETURNS STRING
 END FUNCTION
 
 #+ TRUE for an optionally-signed run of decimal digits, e.g. "42" or "-7".
-PRIVATE FUNCTION isIntLiteral(s STRING) RETURNS BOOLEAN
+#+ (isIntLiteral, isDecimalLiteral, isIsoDate, isoToDate and qid are PUBLIC so the
+#+ write path - ODataPayload / ODataSqlWriter - shares one definition of a valid
+#+ literal and of identifier quoting with the read path.)
+PUBLIC FUNCTION isIntLiteral(s STRING) RETURNS BOOLEAN
     DEFINE i, start INTEGER
     DEFINE c STRING
     IF s IS NULL OR s.getLength() == 0 THEN
@@ -1177,7 +1180,7 @@ END FUNCTION
 
 #+ TRUE for a decimal / floating literal: optional sign, digits, optional single
 #+ '.', optional exponent (e/E with optional sign). Must hold at least one digit.
-PRIVATE FUNCTION isDecimalLiteral(s STRING) RETURNS BOOLEAN
+PUBLIC FUNCTION isDecimalLiteral(s STRING) RETURNS BOOLEAN
     DEFINE i, n, digits INTEGER
     DEFINE c STRING
     DEFINE seenDot, seenExp BOOLEAN
@@ -1217,7 +1220,7 @@ PRIVATE FUNCTION isDecimalLiteral(s STRING) RETURNS BOOLEAN
 END FUNCTION
 
 #+ TRUE for a strict ISO date literal "yyyy-mm-dd" (the OData Edm.Date form).
-PRIVATE FUNCTION isIsoDate(s STRING) RETURNS BOOLEAN
+PUBLIC FUNCTION isIsoDate(s STRING) RETURNS BOOLEAN
     DEFINE i INTEGER
     DEFINE c STRING
     IF s IS NULL OR s.getLength() != 10 THEN
@@ -1238,7 +1241,7 @@ END FUNCTION
 
 #+ Convert a validated "yyyy-mm-dd" literal to a DATE without depending on the
 #+ runtime date format (MDY takes month, day, year).
-PRIVATE FUNCTION isoToDate(s STRING) RETURNS DATE
+PUBLIC FUNCTION isoToDate(s STRING) RETURNS DATE
     RETURN MDY(s.subString(6, 7), s.subString(9, 10), s.subString(1, 4))
 END FUNCTION
 
@@ -1261,7 +1264,7 @@ END FUNCTION
 #+ is returned unchanged — the historical unquoted behaviour, portable across
 #+ engines that case-fold unquoted identifiers. Configuring "`" (MySQL/MariaDB) or
 #+ "\"" (ANSI) lets reserved-word columns such as "group" be queried.
-PRIVATE FUNCTION qid(name STRING) RETURNS STRING
+PUBLIC FUNCTION qid(name STRING) RETURNS STRING
     DEFINE q STRING
     LET q = ODataConfig.getIdentifierQuote()
     IF q IS NULL OR q.getLength() == 0 THEN
