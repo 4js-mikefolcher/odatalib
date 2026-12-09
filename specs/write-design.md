@@ -380,7 +380,11 @@ by the parser before the library sees it); `DateTimeOffset` is accepted in UTC o
 offset is `400`) and canonicalised to `…Z`, and the space form a read emits (`yyyy-mm-dd hh:mm:ss`) is
 accepted as UTC so a `GET` result can be sent back with `PUT`; `Date` also tolerates a midnight time
 (Oracle returns a `DATE` as a date-time). An empty string `""` is bound as an empty string, not as
-`NULL`. `PUT` nulls every omitted writable non-key property. A create
+`NULL`. A read-then-write round trip is exact for every type except `""` (a read shows `null`) and an
+`Int64` / `Decimal` wider than about 15 digits: the read serialiser emits those as JSON numbers, so the
+client already holds a rounded double, and sending it back changes the stored value silently (or is a `400`
+once the rounding leaves the range). Fixing that is a read-path change (emit such values as strings, OData's
+`IEEE754Compatible` form), kept on the roadmap with the `Date` / `DateTimeOffset` / `Boolean` serialisation. `PUT` nulls every omitted writable non-key property. A create
 requires every key property that is neither `readOnly` nor the generated key.
 
 **SQL (`ODataSqlWriter`):**

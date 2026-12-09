@@ -515,9 +515,22 @@ Oracle Free and SQLite:
 - **A `BOOLEAN` column is emitted as the driver returns it** (`1`, `1.0` on
   MariaDB, …), not as `true` / `false`; again the existing read behaviour. A write
   accepts `1` and `1.0` back.
-- **`GET` then `PUT` round-trips** for every type the write path supports: the forms a
-  read emits for `Edm.DateTimeOffset`, `Edm.Date` (Oracle) and `Edm.Boolean` are all
-  accepted. The one lossy case is `""`, which a read shows as `null`.
+- **`GET` then `PUT` round-trips, with two exceptions.** The forms a read emits for
+  `Edm.DateTimeOffset`, `Edm.Date` (Oracle) and `Edm.Boolean` are all accepted back, and
+  so are ordinary numbers and strings. The exceptions are values the read has already
+  changed:
+  - **`""`**, which a read shows as `null`.
+  - **`Edm.Int64` and `Edm.Decimal` wider than about 15 digits.** A read emits them as
+    JSON numbers, which are binary64 doubles, so the client receives them rounded
+    (`1234567890123456789` arrives as `1234567890123456800.0`). Sending that back
+    changes the stored value without an error, or answers `400` when the rounding
+    pushes it out of range (`9223372036854775807` arrives as `9223372036854776000.0`).
+    This is the matching caveat to the string advice under
+    [What the framework checks](#what-the-framework-checks): there it concerns what a
+    client writes, here what it reads. A client should `PATCH` only the properties it
+    changed, or take such values from its own copy rather than from a read. Emitting
+    them as JSON strings on reads (OData's `IEEE754Compatible` form) is a read-path
+    change, listed under [Limitations & roadmap](#limitations--roadmap).
 - **Genero 5 with Informix.** The writer reads `sqlca.sqlerrd`, which Genero 5's
   Informix driver (`dbmifx_9`) fills in wrongly when it runs on the Informix Client
   SDK 15 libraries (the only combination available here: even static SQL reports 0
@@ -964,7 +977,9 @@ Those four checks fail identically on every Genero version.
 - Write follow-ups: ETag / `If-Match` concurrency, `$batch` change sets, `$metadata`
   capability annotations, `OData-Version` on `GET`, serialising `Edm.Date`,
   `Edm.DateTimeOffset` and `Edm.Boolean` reads in their ISO / `true`/`false` forms on
-  every engine, and a run of the write suite on Informix with Genero 5 and Client SDK
+  every engine, serialising `Edm.Int64` and `Edm.Decimal` reads beyond double
+  precision as JSON strings so that they survive a `GET` then `PUT`, and a run of the
+  write suite on Informix with Genero 5 and Client SDK
   4.x (the write suite has been run live on Informix, PostgreSQL, MariaDB and Oracle
   with Genero 6; see [Write operations](#write-operations-insert--update--delete)
   for what is not supported)
