@@ -1,9 +1,15 @@
 #+ ODataDiff: engine-differential harness for odatalib.
 #+
-#+ Runs a battery of OData requests (a ~-delimited cases file) through the same pipeline
-#+ the service uses (ODataQuery.parse -> ODataProvider.fetch -> ODataExpand.apply) against
-#+ whichever database the FGLPROFILE maps the given name to, and prints every result row as
-#+ JSON, one line per row. Run it once per engine and diff the two outputs.
+#+ Runs a battery of OData requests (a ~-delimited cases file) through the library pipeline
+#+ (ODataQuery.parse -> ODataProvider.fetch -> ODataExpand.apply) against whichever database
+#+ the FGLPROFILE maps the given name to, and prints every result row as JSON, one line per
+#+ row. Run it once per engine and diff the two outputs.
+#+
+#+ This is the pipeline ODataService runs for a GET, equivalent to it for collection requests
+#+ when no authorizer is registered: the service also calls ODataAuth.authorizeFilterNav and
+#+ ODataExpand.applyAuthorized, which this harness skips (it uses the trusted
+#+ ODataExpand.apply). A "key" case calls ODataProvider.fetchByKeys with a simplified key
+#+ parser (see parseKeyParts) and cannot carry $expand, which the service allows there.
 #+
 #+ usage: fglrun ODataDiff.42m <database> <config.odata> <cases.txt>
 #+        (or: make test-differential; the cases files and configs are in tests/diff,
@@ -12,7 +18,9 @@
 #+ Output: "### <label>" per case, then "ok count=N rows=N hasMore=B" and one JSON line per
 #+ row, or "ERR <code>: <message>" when the pipeline reports an error. The cases file is
 #+ "~"-delimited: kind~label~entity~select~filter~top~skip~count~orderby~expand~apply
-#+ for a collection ("coll") case, kind~label~entity~keyText for a key lookup ("key").
+#+ for a collection ("coll") case (11 fields), kind~label~entity~keyText for a key lookup
+#+ ("key", 4 fields). A line with another field count or kind is reported as
+#+ "ERR BadCase" under "### line N" and counted as an error.
 IMPORT util
 IMPORT FGL com.fourjs.odatalib.ODataTypes
 IMPORT FGL com.fourjs.odatalib.ODataConfig
@@ -36,6 +44,9 @@ PRIVATE TYPE tCase RECORD
    applyExpr  STRING
 END RECORD
 
+PRIVATE CONSTANT cCollFields = 11
+PRIVATE CONSTANT cKeyFields = 4
+
 PRIVATE DEFINE errorCases INTEGER
 PRIVATE DEFINE totalCases INTEGER
 
@@ -45,6 +56,8 @@ MAIN
    VAR casesPath STRING = arg_val(3)
    VAR ch base.Channel = base.Channel.create()
    VAR line STRING
+   VAR lineNumber INTEGER
+   VAR problem STRING
    VAR rec tCase
 
    IF casesPath IS NULL THEN
@@ -69,11 +82,17 @@ MAIN
       IF ch.isEof() THEN
          EXIT WHILE
       END IF
+      LET lineNumber = lineNumber + 1
       IF line.getLength() == 0 OR line.getCharAt(1) == "#" THEN
          CONTINUE WHILE
       END IF
-      LET rec = parseCase(line)
       LET totalCases = totalCases + 1
+      CALL parseCase(line) RETURNING rec.*, problem
+      IF problem IS NOT NULL THEN
+         DISPLAY SFMT("### line %1", lineNumber)
+         CALL reportError("BadCase", problem)
+         CONTINUE WHILE
+      END IF
       DISPLAY SFMT("### %1", rec.caseLabel)
       TRY
          IF rec.kind == "key" THEN
@@ -91,20 +110,36 @@ MAIN
    DISPLAY SFMT("# cases=%1 errors=%2", totalCases, errorCases)
 END MAIN
 
-#+ Split one cases-file line on "~" into a tCase. "-" becomes NULL.
-PRIVATE FUNCTION parseCase(line STRING) RETURNS tCase
+#+ Split one cases-file line on "~" into a tCase. "-" becomes NULL. Returns the record and
+#+ NULL, or the record and a message when the line has an unknown kind or the wrong number
+#+ of fields (a shifted column would otherwise run a different request than the one written).
+PRIVATE FUNCTION parseCase(line STRING) RETURNS (tCase, STRING)
    VAR rec tCase
-   VAR tok base.StringTokenizer = base.StringTokenizer.create(line, "~")
    VAR items DYNAMIC ARRAY OF STRING
-   WHILE tok.hasMoreTokens()
-      LET items[items.getLength() + 1] = dashToNull(tok.nextToken())
-   END WHILE
+   VAR expected INTEGER
+   VAR i INTEGER
+   CALL splitFields(line, items)
    LET rec.kind = items[1]
+   CASE rec.kind
+      WHEN "coll"
+         LET expected = cCollFields
+      WHEN "key"
+         LET expected = cKeyFields
+      OTHERWISE
+         RETURN rec, SFMT("unknown case kind '%1' (expected coll or key)", rec.kind)
+   END CASE
+   IF items.getLength() != expected THEN
+      RETURN rec, SFMT("a %1 case needs %2 fields separated by ~, found %3",
+            rec.kind, expected, items.getLength())
+   END IF
+   FOR i = 2 TO items.getLength()
+      LET items[i] = dashToNull(items[i])
+   END FOR
    LET rec.caseLabel = items[2]
    LET rec.entityName = items[3]
    IF rec.kind == "key" THEN
       LET rec.keyText = items[4]
-      RETURN rec
+      RETURN rec, NULL
    END IF
    LET rec.selectList = items[4]
    LET rec.filterExpr = items[5]
@@ -114,7 +149,33 @@ PRIVATE FUNCTION parseCase(line STRING) RETURNS tCase
    LET rec.sortExpr = items[9]
    LET rec.expandExpr = items[10]
    LET rec.applyExpr = items[11]
-   RETURN rec
+   RETURN rec, NULL
+END FUNCTION
+
+#+ Split a line on "~", keeping empty fields so that every column stays in its position
+#+ (base.StringTokenizer drops them and shifts the later columns left).
+PRIVATE FUNCTION splitFields(line STRING, items DYNAMIC ARRAY OF STRING) RETURNS ()
+   VAR startPos INTEGER = 1
+   VAR sepPos INTEGER
+   VAR endPos INTEGER
+   CALL items.clear()
+   WHILE TRUE
+      LET sepPos = line.getIndexOf("~", startPos)
+      IF sepPos == 0 THEN
+         LET endPos = line.getLength()
+      ELSE
+         LET endPos = sepPos - 1
+      END IF
+      IF endPos < startPos THEN
+         LET items[items.getLength() + 1] = NULL
+      ELSE
+         LET items[items.getLength() + 1] = line.subString(startPos, endPos)
+      END IF
+      IF sepPos == 0 THEN
+         EXIT WHILE
+      END IF
+      LET startPos = sepPos + 1
+   END WHILE
 END FUNCTION
 
 PRIVATE FUNCTION dashToNull(text STRING) RETURNS STRING
@@ -124,7 +185,8 @@ PRIVATE FUNCTION dashToNull(text STRING) RETURNS STRING
    RETURN text
 END FUNCTION
 
-#+ A collection request: the same sequence ODataService runs for an entity-set GET.
+#+ A collection request: the sequence ODataService runs for an entity-set GET, without the
+#+ authorizer calls (see the header).
 PRIVATE FUNCTION runCollectionCase(rec tCase) RETURNS ()
    VAR ent ODataTypes.T_ODataEntity
    VAR found BOOLEAN
@@ -188,6 +250,11 @@ PRIVATE FUNCTION runKeyCase(rec tCase) RETURNS ()
    CALL printRows(r)
 END FUNCTION
 
+#+ Split "name=value,name=value" into key parts. This is a simplified stand-in for
+#+ ODataService.parseKeyPredicate, which is private and so cannot be called from here. It does
+#+ not trim, does not strip the quotes from a '...' string value and splits on every comma,
+#+ so it is only faithful for numeric keys (all current "key" cases are numeric). A string
+#+ key such as 'AB-1' would reach the provider with its quotes, which the service does not do.
 PRIVATE FUNCTION parseKeyParts(
       keyText STRING, parts DYNAMIC ARRAY OF ODataTypes.T_ODataKeyPart) RETURNS ()
    VAR tok base.StringTokenizer = base.StringTokenizer.create(keyText, ",")

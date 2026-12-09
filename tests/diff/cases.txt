@@ -9,7 +9,7 @@ coll~A06 orders top25~SalesOrders~-~-~25~-~true~SalesOrderID~-~-
 coll~A07 details top25~SalesOrderDetails~-~-~25~-~true~SalesOrderID,SalesOrderDetailID~-~-
 coll~A08 customers top15~Customers~-~-~15~-~true~CustomerID~-~-
 coll~A09 orders salesperson null~SalesOrders~SalesOrderID,SalesPersonID,OnlineOrderFlag,Comment,ShipDate~SalesPersonID eq null~10~-~true~SalesOrderID~-~-
-coll~A10 orders comment not null~SalesOrders~SalesOrderID,Comment~Comment ne null~10~-~true~SalesOrderID~-~-
+coll~A10 orders comment not null (empty: no order has a comment)~SalesOrders~SalesOrderID,Comment~Comment ne null~10~-~true~SalesOrderID~-~-
 # ---- B: boolean filters ----------------------------------------------------------------
 coll~B01 MakeFlag true~Products~ProductID,Name,MakeFlag~MakeFlag eq true~10~-~true~ProductID~-~-
 coll~B02 MakeFlag false~Products~ProductID,Name,MakeFlag~MakeFlag eq false~10~-~true~ProductID~-~-
@@ -29,11 +29,11 @@ coll~C06 Freight ge 100.5~SalesOrders~SalesOrderID,Freight~Freight ge 100.5~10~-
 coll~C07 id range~SalesOrders~SalesOrderID~SalesOrderID ge 43700 and SalesOrderID lt 43710~-~-~true~SalesOrderID~-~-
 coll~C08 ListPrice ne 0~Products~ProductID,ListPrice~ListPrice ne 0~5~-~true~ProductID~-~-
 coll~C09 Weight gt 10.5~Products~ProductID,Weight~Weight gt 10.5~10~-~true~ProductID~-~-
-coll~C10 VacationHours lt 0~Employees~BusinessEntityID,VacationHours~VacationHours lt 0~10~-~true~BusinessEntityID~-~-
+coll~C10 VacationHours lt 0 (empty: parse only)~Employees~BusinessEntityID,VacationHours~VacationHours lt 0~10~-~true~BusinessEntityID~-~-
 coll~C11 UnitPrice eq 2024.994~SalesOrderDetails~SalesOrderID,SalesOrderDetailID,UnitPrice~UnitPrice eq 2024.994~10~-~true~SalesOrderID,SalesOrderDetailID~-~-
 coll~C12 Discount gt 0.1~SalesOrderDetails~SalesOrderID,SalesOrderDetailID,UnitPriceDiscount~UnitPriceDiscount gt 0.1~10~-~true~SalesOrderID,SalesOrderDetailID~-~-
 coll~C13 SalesYTD gt 5000000~SalesTerritories~TerritoryID,SalesYTD~SalesYTD gt 5000000~-~-~true~TerritoryID~-~-
-coll~C14 negative literal~Employees~BusinessEntityID,VacationHours~VacationHours ge -40 and VacationHours le -35~10~-~true~BusinessEntityID~-~-
+coll~C14 negative literal (empty: parse only)~Employees~BusinessEntityID,VacationHours~VacationHours ge -40 and VacationHours le -35~10~-~true~BusinessEntityID~-~-
 # ---- D: string filters and functions ---------------------------------------------------
 coll~D01 Color eq Black~Products~ProductID,Name,Color~Color eq 'Black'~10~-~true~ProductID~-~-
 coll~D02 Color ne Black~Products~ProductID,Color~Color ne 'Black'~10~-~true~ProductID~-~-
@@ -63,12 +63,12 @@ coll~D25 Size null~Products~ProductID,Size~Size eq null~5~-~true~ProductID~-~-
 coll~D26 unicode-ish eq~Products~ProductID,Name~Name eq 'Café'~10~-~true~ProductID~-~-
 coll~D27 contains lowercase (case)~Products~ProductID,Name~contains(Name,'mountain')~10~-~true~ProductID~-~-
 # ---- E: date / datetime filters --------------------------------------------------------
-coll~E01 OrderDate in Jan 2014~SalesOrders~SalesOrderID,OrderDate~OrderDate ge 2014-01-01 and OrderDate lt 2014-02-01~5~-~true~SalesOrderID~-~-
-coll~E02 OrderDate eq 2013-07-01~SalesOrders~SalesOrderID,OrderDate~OrderDate eq 2013-07-01~5~-~true~SalesOrderID~-~-
+coll~E01 OrderDate in Jan 2014 (empty on 2022-2025 data)~SalesOrders~SalesOrderID,OrderDate~OrderDate ge 2014-01-01 and OrderDate lt 2014-02-01~5~-~true~SalesOrderID~-~-
+coll~E02 OrderDate eq 2013-07-01 (empty on 2022-2025 data)~SalesOrders~SalesOrderID,OrderDate~OrderDate eq 2013-07-01~5~-~true~SalesOrderID~-~-
 coll~E03 BirthDate lt 1960-01-01~Employees~BusinessEntityID,BirthDate~BirthDate lt 1960-01-01~10~-~true~BusinessEntityID~-~-
 coll~E04 HireDate eq 2009-01-14~Employees~BusinessEntityID,HireDate~HireDate eq 2009-01-14~10~-~true~BusinessEntityID~-~-
 coll~E05 HireDate ge 2010-01-01~Employees~BusinessEntityID,HireDate~HireDate ge 2010-01-01~10~-~true~BusinessEntityID~-~-
-coll~E06 ShipDate eq 2011-06-07~SalesOrders~SalesOrderID,ShipDate~ShipDate eq 2011-06-07~5~-~true~SalesOrderID~-~-
+coll~E06 ShipDate eq 2011-06-07 (empty on 2022-2025 data)~SalesOrders~SalesOrderID,ShipDate~ShipDate eq 2011-06-07~5~-~true~SalesOrderID~-~-
 coll~E07 ModifiedDate date-only~Products~ProductID,ModifiedDate~ModifiedDate ge 2014-01-01~5~-~true~ProductID~-~-
 coll~E08 ModifiedDate ISO Z~Products~ProductID,ModifiedDate~ModifiedDate ge 2014-06-30T00:00:00Z~5~-~true~ProductID~-~-
 coll~E09 SellStartDate ISO Z~Products~ProductID,SellStartDate~SellStartDate lt 2012-01-01T00:00:00Z~5~-~true~ProductID~-~-

@@ -149,23 +149,28 @@ Notes:
   syntax error (not on Informix: see below). Important caveats:
   - **`` "`" `` (MySQL/MariaDB) works** — the backtick is passed straight through
     to the server and quotes the identifier as expected.
-  - **`"\""` (ANSI double quote) does *not* work on the PostgreSQL (`dbmpgs`) or
-    Oracle (`dbmora`) ODI drivers.** These drivers rewrite every double-quoted
-    token into a *single-quoted string literal* on the wire — the native statement
-    becomes `… from 'customers'` — so the query fails (`-201` on Postgres,
-    `ORA-00903 invalid table name` on Oracle). This was verified to persist with
-    `DELIMIDENT` set as an environment variable *and* via FGLPROFILE
-    (`ifxemul.delimident`), at both compile and run time; none disable the
-    rewrite. Treat the double-quote variant as unsupported on these drivers.
+  - **`"\""` (ANSI double quote) fails by default on the PostgreSQL (`dbmpgs`) and
+    Oracle (`dbmora`) ODI drivers.** By default these drivers rewrite every
+    double-quoted token into a *single-quoted string literal* on the wire — the native
+    statement becomes `… from 'customers'` — so the query fails (`-201` on Postgres,
+    `ORA-00903 invalid table name` on Oracle). `DELIMIDENT` (environment variable or
+    `ifxemul.delimident`) does not change this: it is a different setting.
+  - **PostgreSQL: set `dbi.database.<name>.ifxemul.dblquotes = false` in the FGLPROFILE
+    and `"\""` works.** That setting stops the rewrite. With it, the 12 reserved-word
+    cases in `tests/diff/cases-group.txt` (select, filter, `like`, `$orderby`, `$apply`,
+    `$expand`, lambda, key lookup) run with 0 errors, and the results are identical to
+    Informix with `DELIMIDENT=y`; without it all 12 fail with `-201`. The setting is per
+    database name and applies to all SQL on that connection, so write string literals in
+    SQL with single quotes. Not tested on Oracle.
   - **Informix (`dbmifx`): `group` needs no quoting, and `"\""` works only with
     `DELIMIDENT=y`.** `salesterritory.group` works unquoted in the select list,
     `WHERE`, `LIKE`, `GROUP BY` and `ORDER BY`, so leave `identifierQuote` empty. If you
     do set `"\""`, `DELIMIDENT=y` must be in the environment of the `fglrun` process;
     without it every query fails with `-201`, because Informix reads a double-quoted name
     as a string literal. With it the results are identical to the unquoted run.
-  - For a reserved-word column on Postgres/Oracle, the reliable workaround is to
-    expose a **view** (or a renamed column) and point the entity `source`/`column`
-    at it, rather than relying on `identifierQuote`.
+  - For a reserved-word column on Oracle (or on Postgres when you cannot change the
+    FGLPROFILE), expose a **view** (or a renamed column) and point the entity
+    `source`/`column` at it, rather than relying on `identifierQuote`.
   - Quoting makes identifiers **case-sensitive** on most engines (Oracle folds
     *unquoted* names to upper case), so the config column case must match the
     physical column exactly when quoting is enabled.
