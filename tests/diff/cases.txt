@@ -1,0 +1,151 @@
+# kind~label~entity~select~filter~top~skip~count~orderby~expand~apply   ("-" = not supplied)
+# ---- A: plain reads across all column types ------------------------------------------
+coll~A01 products top20~Products~-~-~20~-~true~ProductID~-~-
+coll~A02 products color null~Products~-~Color eq null~15~-~true~ProductID~-~-
+coll~A03 products sellend not null~Products~-~SellEndDate ne null~10~-~true~ProductID~-~-
+coll~A04 employees top25~Employees~-~-~25~-~true~BusinessEntityID~-~-
+coll~A05 territories all~SalesTerritories~-~-~-~-~true~TerritoryID~-~-
+coll~A06 orders top25~SalesOrders~-~-~25~-~true~SalesOrderID~-~-
+coll~A07 details top25~SalesOrderDetails~-~-~25~-~true~SalesOrderID,SalesOrderDetailID~-~-
+coll~A08 customers top15~Customers~-~-~15~-~true~CustomerID~-~-
+coll~A09 orders salesperson null~SalesOrders~SalesOrderID,SalesPersonID,OnlineOrderFlag,Comment,ShipDate~SalesPersonID eq null~10~-~true~SalesOrderID~-~-
+coll~A10 orders comment not null~SalesOrders~SalesOrderID,Comment~Comment ne null~10~-~true~SalesOrderID~-~-
+# ---- B: boolean filters ----------------------------------------------------------------
+coll~B01 MakeFlag true~Products~ProductID,Name,MakeFlag~MakeFlag eq true~10~-~true~ProductID~-~-
+coll~B02 MakeFlag false~Products~ProductID,Name,MakeFlag~MakeFlag eq false~10~-~true~ProductID~-~-
+coll~B03 FinishedGoods ne true~Products~ProductID,FinishedGoodsFlag~FinishedGoodsFlag ne true~10~-~true~ProductID~-~-
+coll~B04 OnlineOrderFlag true~SalesOrders~SalesOrderID,OnlineOrderFlag~OnlineOrderFlag eq true~5~-~true~SalesOrderID~-~-
+coll~B05 OnlineOrderFlag false~SalesOrders~SalesOrderID,OnlineOrderFlag~OnlineOrderFlag eq false~5~-~true~SalesOrderID~-~-
+coll~B06 Salaried false~Employees~BusinessEntityID,SalariedFlag~SalariedFlag eq false~10~-~true~BusinessEntityID~-~-
+coll~B07 Current and Salaried~Employees~BusinessEntityID,CurrentFlag,SalariedFlag~CurrentFlag eq true and SalariedFlag eq true~10~-~true~BusinessEntityID~-~-
+coll~B08 Make false and FG true~Products~ProductID,MakeFlag,FinishedGoodsFlag~MakeFlag eq false and FinishedGoodsFlag eq true~10~-~true~ProductID~-~-
+# ---- C: numeric filters ----------------------------------------------------------------
+coll~C01 SafetyStock eq 500~Products~ProductID,SafetyStockLevel~SafetyStockLevel eq 500~10~-~true~ProductID~-~-
+coll~C02 Status eq 5~SalesOrders~SalesOrderID,Status~Status eq 5~5~-~true~SalesOrderID~-~-
+coll~C03 ListPrice gt 1000~Products~ProductID,ListPrice~ListPrice gt 1000~10~-~true~ProductID~-~-
+coll~C04 ListPrice eq 3578.27~Products~ProductID,ListPrice~ListPrice eq 3578.27~10~-~true~ProductID~-~-
+coll~C05 StandardCost le 10.5~Products~ProductID,StandardCost~StandardCost le 10.5~10~-~true~ProductID~-~-
+coll~C06 Freight ge 100.5~SalesOrders~SalesOrderID,Freight~Freight ge 100.5~10~-~true~SalesOrderID~-~-
+coll~C07 id range~SalesOrders~SalesOrderID~SalesOrderID ge 43700 and SalesOrderID lt 43710~-~-~true~SalesOrderID~-~-
+coll~C08 ListPrice ne 0~Products~ProductID,ListPrice~ListPrice ne 0~5~-~true~ProductID~-~-
+coll~C09 Weight gt 10.5~Products~ProductID,Weight~Weight gt 10.5~10~-~true~ProductID~-~-
+coll~C10 VacationHours lt 0~Employees~BusinessEntityID,VacationHours~VacationHours lt 0~10~-~true~BusinessEntityID~-~-
+coll~C11 UnitPrice eq 2024.994~SalesOrderDetails~SalesOrderID,SalesOrderDetailID,UnitPrice~UnitPrice eq 2024.994~10~-~true~SalesOrderID,SalesOrderDetailID~-~-
+coll~C12 Discount gt 0.1~SalesOrderDetails~SalesOrderID,SalesOrderDetailID,UnitPriceDiscount~UnitPriceDiscount gt 0.1~10~-~true~SalesOrderID,SalesOrderDetailID~-~-
+coll~C13 SalesYTD gt 5000000~SalesTerritories~TerritoryID,SalesYTD~SalesYTD gt 5000000~-~-~true~TerritoryID~-~-
+coll~C14 negative literal~Employees~BusinessEntityID,VacationHours~VacationHours ge -40 and VacationHours le -35~10~-~true~BusinessEntityID~-~-
+# ---- D: string filters and functions ---------------------------------------------------
+coll~D01 Color eq Black~Products~ProductID,Name,Color~Color eq 'Black'~10~-~true~ProductID~-~-
+coll~D02 Color ne Black~Products~ProductID,Color~Color ne 'Black'~10~-~true~ProductID~-~-
+coll~D03 Color eq black (case)~Products~ProductID,Color~Color eq 'black'~10~-~true~ProductID~-~-
+coll~D04 contains Mountain~Products~ProductID,Name~contains(Name,'Mountain')~10~-~true~ProductID~-~-
+coll~D05 startswith Mountain-~Products~ProductID,Name~startswith(Name,'Mountain-')~10~-~true~ProductID~-~-
+coll~D06 endswith comma 44~Products~ProductID,Name~endswith(Name,', 44')~10~-~true~ProductID~-~-
+coll~D07 contains percent literal~Products~ProductID,Name~contains(Name,'%')~10~-~true~ProductID~-~-
+coll~D08 contains underscore literal~Products~ProductID,Name~contains(Name,'_')~10~-~true~ProductID~-~-
+coll~D09 eq with embedded quote~Products~ProductID,Name~Name eq 'O''Brien'~10~-~true~ProductID~-~-
+coll~D10 tolower Color~Products~ProductID,Color~tolower(Color) eq 'black'~10~-~true~ProductID~-~-
+coll~D11 toupper Name~Products~ProductID,Name~toupper(Name) eq 'ADJUSTABLE RACE'~10~-~true~ProductID~-~-
+coll~D12 trim Name~Products~ProductID,Name~trim(Name) eq 'Chain'~10~-~true~ProductID~-~-
+coll~D13 length Name gt 30~Products~ProductID,Name~length(Name) gt 30~10~-~true~ProductID~-~-
+coll~D14 length Name eq 5~Products~ProductID,Name~length(Name) eq 5~10~-~true~ProductID~-~-
+coll~D15 round ListPrice eq 35~Products~ProductID,ListPrice~round(ListPrice) eq 35~10~-~true~ProductID~-~-
+coll~D16 round ListPrice ge 3000~Products~ProductID,ListPrice~round(ListPrice) ge 3000~10~-~true~ProductID~-~-
+coll~D17 ProductLine eq R (char2)~Products~ProductID,ProductLine~ProductLine eq 'R'~10~-~true~ProductID~-~-
+coll~D18 Class eq H (char2)~Products~ProductID,Class~Class eq 'H'~10~-~true~ProductID~-~-
+coll~D19 Gender eq M (char1)~Employees~BusinessEntityID,Gender~Gender eq 'M'~10~-~true~BusinessEntityID~-~-
+coll~D20 Marital eq S~Employees~BusinessEntityID,MaritalStatus~MaritalStatus eq 'S'~10~-~true~BusinessEntityID~-~-
+coll~D21 JobTitle eq~Employees~BusinessEntityID,JobTitle~JobTitle eq 'Design Engineer'~10~-~true~BusinessEntityID~-~-
+coll~D22 startswith backslash literal~Employees~BusinessEntityID,LoginID~startswith(LoginID,'adventure-works\')~5~-~true~BusinessEntityID~-~-
+coll~D23 Size eq 58~Products~ProductID,Size~Size eq '58'~10~-~true~ProductID~-~-
+coll~D24 ProductNumber startswith BK-~Products~ProductID,ProductNumber~startswith(ProductNumber,'BK-')~10~-~true~ProductID~-~-
+coll~D25 Size null~Products~ProductID,Size~Size eq null~5~-~true~ProductID~-~-
+coll~D26 unicode-ish eq~Products~ProductID,Name~Name eq 'Café'~10~-~true~ProductID~-~-
+coll~D27 contains lowercase (case)~Products~ProductID,Name~contains(Name,'mountain')~10~-~true~ProductID~-~-
+# ---- E: date / datetime filters --------------------------------------------------------
+coll~E01 OrderDate in Jan 2014~SalesOrders~SalesOrderID,OrderDate~OrderDate ge 2014-01-01 and OrderDate lt 2014-02-01~5~-~true~SalesOrderID~-~-
+coll~E02 OrderDate eq 2013-07-01~SalesOrders~SalesOrderID,OrderDate~OrderDate eq 2013-07-01~5~-~true~SalesOrderID~-~-
+coll~E03 BirthDate lt 1960-01-01~Employees~BusinessEntityID,BirthDate~BirthDate lt 1960-01-01~10~-~true~BusinessEntityID~-~-
+coll~E04 HireDate eq 2009-01-14~Employees~BusinessEntityID,HireDate~HireDate eq 2009-01-14~10~-~true~BusinessEntityID~-~-
+coll~E05 HireDate ge 2010-01-01~Employees~BusinessEntityID,HireDate~HireDate ge 2010-01-01~10~-~true~BusinessEntityID~-~-
+coll~E06 ShipDate eq 2011-06-07~SalesOrders~SalesOrderID,ShipDate~ShipDate eq 2011-06-07~5~-~true~SalesOrderID~-~-
+coll~E07 ModifiedDate date-only~Products~ProductID,ModifiedDate~ModifiedDate ge 2014-01-01~5~-~true~ProductID~-~-
+coll~E08 ModifiedDate ISO Z~Products~ProductID,ModifiedDate~ModifiedDate ge 2014-06-30T00:00:00Z~5~-~true~ProductID~-~-
+coll~E09 SellStartDate ISO Z~Products~ProductID,SellStartDate~SellStartDate lt 2012-01-01T00:00:00Z~5~-~true~ProductID~-~-
+coll~E10 SellStartDate ISO no Z~Products~ProductID,SellStartDate~SellStartDate eq 2011-05-31T00:00:00~5~-~true~ProductID~-~-
+coll~E11 ModifiedDate quoted sql form~Products~ProductID,ModifiedDate~ModifiedDate gt '2011-01-01 00:00:00'~5~-~true~ProductID~-~-
+coll~E12 SellEndDate null~Products~ProductID,SellEndDate~SellEndDate eq null~5~-~true~ProductID~-~-
+coll~E13 Territory ModifiedDate~SalesTerritories~TerritoryID,ModifiedDate~ModifiedDate ge 2008-01-01T00:00:00Z~-~-~true~TerritoryID~-~-
+# ---- F: logic, grouping, in --------------------------------------------------------------
+coll~F01 parens or-and~Products~ProductID,Color,ListPrice~(Color eq 'Black' or Color eq 'Red') and ListPrice gt 1000~10~-~true~ProductID~-~-
+coll~F02 not~Products~ProductID,Color~not (Color eq 'Black')~10~-~true~ProductID~-~-
+coll~F03 in list standalone~Products~ProductID,Color~Color in ('Black','Red') and ListPrice lt 100~10~-~true~ProductID~-~-
+coll~F04 and-or precedence~Products~ProductID,Color,ListPrice~Color eq 'Black' and ListPrice gt 1000 or Color eq 'Red' and ListPrice gt 2000~10~-~true~ProductID~-~-
+coll~F05 triple and~Products~ProductID,Color,ListPrice~ListPrice ge 100 and ListPrice le 200 and Color ne null~10~-~true~ProductID~-~-
+coll~F06 not-or~Products~ProductID,Color,ListPrice~not (ListPrice gt 100 or Color eq null)~10~-~true~ProductID~-~-
+# ---- G: lambda ---------------------------------------------------------------------------
+coll~G01 orders any detail qty gt 40~SalesOrders~SalesOrderID~Details/any(d: d/OrderQty gt 40)~10~-~true~SalesOrderID~-~-
+coll~G02 orders all detail qty lt 3~SalesOrders~SalesOrderID~Details/all(d: d/OrderQty lt 3)~10~-~true~SalesOrderID~-~-
+coll~G03 customers any order freight gt 3000~Customers~CustomerID~Orders/any(o: o/Freight gt 3000)~10~-~true~CustomerID~-~-
+coll~G04 territory any big order~SalesTerritories~TerritoryID~Orders/any(o: o/Status eq 5 and o/SubTotal gt 100000)~-~-~true~TerritoryID~-~-
+coll~G05 product any discount~Products~ProductID~Details/any(d: d/UnitPriceDiscount gt 0.3)~10~-~true~ProductID~-~-
+coll~G06 any() no predicate~SalesTerritories~TerritoryID~Orders/any()~-~-~true~TerritoryID~-~-
+coll~G07 orders any online flag via territory? (boolean in lambda)~SalesTerritories~TerritoryID~Orders/any(o: o/OnlineOrderFlag eq true)~-~-~true~TerritoryID~-~-
+coll~G08 lambda string fn~Customers~CustomerID~Orders/any(o: startswith(o/AccountNumber,'10-4020-000'))~10~-~true~CustomerID~-~-
+# ---- H: ordering (collation and NULL placement) ------------------------------------------
+coll~H01 Name asc~Products~ProductID,Name~-~40~-~-~Name~-~-
+coll~H02 Color asc then ListPrice desc (nulls)~Products~ProductID,Color,ListPrice~-~40~-~-~Color,ListPrice desc~-~-
+coll~H03 Color desc then id (nulls)~Products~ProductID,Color~-~40~-~-~Color desc,ProductID~-~-
+coll~H04 SellEndDate asc (nulls)~Products~ProductID,SellEndDate~-~20~-~-~SellEndDate,ProductID~-~-
+coll~H05 SubTotal desc~SalesOrders~SalesOrderID,SubTotal~-~10~-~-~SubTotal desc,SalesOrderID~-~-
+coll~H06 OrderDate desc then id~SalesOrders~SalesOrderID,OrderDate~-~10~-~-~OrderDate desc,SalesOrderID~-~-
+coll~H07 char cols with nulls~Products~ProductID,ProductLine,Class,Style~-~40~-~-~ProductLine,Class,Style,ProductID~-~-
+coll~H08 JobTitle then id~Employees~BusinessEntityID,JobTitle~-~40~-~-~JobTitle,BusinessEntityID~-~-
+coll~H09 territory name desc~SalesTerritories~TerritoryID,Name~-~-~-~-~Name desc~-~-
+coll~H10 mixed case strings asc~Products~ProductID,Name~startswith(Name,'a') or startswith(Name,'A')~40~-~-~Name~-~-
+# ---- I: paging ---------------------------------------------------------------------------
+coll~I01 top5 skip10~Products~ProductID~-~5~10~true~ProductID~-~-
+coll~I02 skip500 top10~Products~ProductID~-~10~500~true~ProductID~-~-
+coll~I03 skip beyond end~Products~ProductID~-~10~600~true~ProductID~-~-
+coll~I04 top0~Products~ProductID~-~0~-~true~ProductID~-~-
+coll~I05 filter count with top3~Products~ProductID~ListPrice gt 1000~3~-~true~ProductID~-~-
+coll~I06 default page (hasMore)~Products~ProductID~-~-~-~true~ProductID~-~-
+coll~I07 near end of orders~SalesOrders~SalesOrderID~-~20~31460~true~SalesOrderID~-~-
+coll~I08 count only no rows~SalesOrders~SalesOrderID~Status eq 5~0~-~true~-~-~-
+# ---- J: select ---------------------------------------------------------------------------
+coll~J01 select subset~Products~Name,ListPrice,MakeFlag~-~5~-~-~ProductID~-~-
+coll~J02 select key only~Products~ProductID~-~5~-~-~ProductID~-~-
+# ---- K: expand ---------------------------------------------------------------------------
+coll~K01 customer 11091 expand orders~Customers~-~CustomerID eq 11091~-~-~-~-~Orders~-
+coll~K02 expand with nested options~Customers~-~CustomerID le 11010~5~-~-~CustomerID~Orders($top=3;$select=SalesOrderID,Freight;$orderby=SalesOrderID desc)~-
+coll~K03 territories expand orders top2~SalesTerritories~TerritoryID,Name~-~-~-~-~TerritoryID~Orders($top=2;$select=SalesOrderID,OnlineOrderFlag)~-
+coll~K04 order 43659 expand details+product~SalesOrders~-~SalesOrderID eq 43659~-~-~-~-~Details($expand=Product)~-
+coll~K05 orders expand two nav~SalesOrders~-~-~3~-~-~SalesOrderID~Territory,Customer~-
+coll~K06 products expand details count~Products~ProductID,Name~-~3~-~-~ProductID~Details($top=2;$count=true;$select=SalesOrderID,OrderQty)~-
+# ---- L: $apply ---------------------------------------------------------------------------
+coll~L01 count~SalesOrders~-~-~-~-~-~-~-~aggregate($count as N)
+coll~L02 aggregate sum/avg/min/max~SalesOrders~-~-~-~-~-~-~-~aggregate(Freight with sum as F, Freight with average as A, Freight with min as Mn, Freight with max as Mx, $count as N)
+coll~L03 groupby status~SalesOrders~-~-~-~-~true~Status~-~groupby((Status),aggregate($count as N))
+coll~L04 groupby territory,status sum~SalesOrders~-~-~-~-~true~TerritoryID,Status~-~groupby((TerritoryID,Status),aggregate(SubTotal with sum as T))
+coll~L05 filter then groupby~SalesOrders~-~-~-~-~true~TerritoryID~-~filter(Status eq 5)/groupby((TerritoryID),aggregate(SubTotal with sum as T))
+coll~L06 groupby boolean~SalesOrders~-~-~-~-~true~OnlineOrderFlag~-~groupby((OnlineOrderFlag),aggregate($count as N))
+coll~L07 groupby two booleans~Products~-~-~-~-~true~MakeFlag,FinishedGoodsFlag~-~groupby((MakeFlag,FinishedGoodsFlag),aggregate($count as N))
+coll~L08 groupby color with null group~Products~-~-~-~-~true~Color~-~groupby((Color),aggregate($count as N, ListPrice with average as AvgP))
+coll~L09 countdistinct~SalesOrders~-~-~-~-~-~-~-~aggregate(CustomerID with countdistinct as D)
+coll~L10 sums over products~Products~-~-~-~-~-~-~-~aggregate(ListPrice with sum as S, StandardCost with sum as C)
+coll~L11 groupby char col with nulls~Products~-~-~-~-~true~ProductLine~-~groupby((ProductLine),aggregate(ListPrice with max as Mx))
+coll~L12 sum qty details~SalesOrderDetails~-~-~-~-~-~-~-~aggregate(OrderQty with sum as Q)
+coll~L13 groupby gender,marital~Employees~-~-~-~-~true~Gender,MaritalStatus~-~groupby((Gender,MaritalStatus),aggregate($count as N))
+coll~L14 avg territory sales~SalesTerritories~-~-~-~-~-~-~-~aggregate(SalesYTD with average as A, SalesYTD with sum as S)
+coll~L15 groupby territory freight desc~SalesOrders~-~-~3~-~true~F desc~-~groupby((TerritoryID),aggregate(Freight with sum as F))
+coll~L16 avg of smallint~Employees~-~-~-~-~-~-~-~aggregate(VacationHours with average as V, VacationHours with sum as S)
+coll~L17 groupby distinct only~Products~-~-~-~-~true~Class~-~groupby((Class))
+# ---- M: key lookups ----------------------------------------------------------------------
+key~M01 product 1~Products~1
+key~M02 product 680~Products~680
+key~M03 product missing~Products~999999
+key~M04 employee 1~Employees~1
+key~M05 detail composite~SalesOrderDetails~SalesOrderID=43659,SalesOrderDetailID=1
+key~M06 order 43659~SalesOrders~43659
+key~M07 territory 1~SalesTerritories~1
+key~M08 detail composite missing~SalesOrderDetails~SalesOrderID=43659,SalesOrderDetailID=999

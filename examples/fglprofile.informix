@@ -1,0 +1,26 @@
+# FGLPROFILE for running odatalib against Informix (driver dbmifx).
+#
+# source   = <database>@<servername>; the servername is an entry in the sqlhosts
+#            file that INFORMIXSQLHOSTS points to.
+# username / password: replace the placeholders with a login that can read the
+#            database.
+#
+# The process that runs fglrun also needs:
+#   INFORMIXDIR, INFORMIXSERVER, INFORMIXSQLHOSTS   the Informix client (CSDK)
+#   CLIENT_LOCALE=en_US.utf8   when the database is UTF-8; without it CONNECT
+#                              fails with -23197 (database locale mismatch)
+#   DELIMIDENT=y               only if a config sets "identifierQuote": "\""
+#
+# Usage:
+#   FGLPROFILE=$PWD/examples/fglprofile.informix \
+#     ODATA_DB=adventureworks ODATA_CONFIG=adventureworks.odata ODATA_SCHEMA=aw \
+#     make test-portability
+dbi.database.adventureworks.source   = "adventureworks@informix"
+dbi.database.adventureworks.driver   = "dbmifx"
+dbi.database.adventureworks.username = "your_informix_user"
+dbi.database.adventureworks.password = "your_informix_password"
+
+dbi.database.northwind.source   = "northwind@informix"
+dbi.database.northwind.driver   = "dbmifx"
+dbi.database.northwind.username = "your_informix_user"
+dbi.database.northwind.password = "your_informix_password"

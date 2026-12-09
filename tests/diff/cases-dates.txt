@@ -1,0 +1,11 @@
+# kind~label~entity~select~filter~top~skip~count~orderby~expand~apply
+coll~T01 orders Jan 2024 window~SalesOrders~SalesOrderID,OrderDate~OrderDate ge 2024-01-01 and OrderDate lt 2024-02-01~5~-~true~SalesOrderID~-~-
+coll~T02 orders eq busiest day~SalesOrders~SalesOrderID,OrderDate~OrderDate eq 2025-03-30~5~-~true~SalesOrderID~-~-
+coll~T03 ship eq busiest day~SalesOrders~SalesOrderID,ShipDate~ShipDate eq 2025-04-06~5~-~true~SalesOrderID~-~-
+coll~T04 orders before 2022-07-01~SalesOrders~SalesOrderID,OrderDate~OrderDate lt 2022-07-01~5~-~true~SalesOrderID,OrderDate~-~-
+coll~T05 orders on/after 2025-06-01~SalesOrders~SalesOrderID,OrderDate~OrderDate ge 2025-06-01~5~-~true~OrderDate desc,SalesOrderID~-~-
+coll~T06 ne a date~SalesOrders~SalesOrderID~OrderDate ne 2025-03-30~3~-~true~SalesOrderID~-~-
+coll~T07 due date window~SalesOrders~SalesOrderID,DueDate~DueDate ge 2024-06-01 and DueDate le 2024-06-30~3~-~true~SalesOrderID~-~-
+coll~T08 date and territory~SalesOrders~SalesOrderID,TerritoryID~OrderDate ge 2024-01-01 and OrderDate lt 2024-02-01 and TerritoryID eq 4~3~-~true~SalesOrderID~-~-
+coll~T09 apply filter by date~SalesOrders~-~-~-~-~true~Status~-~filter(OrderDate ge 2024-01-01 and OrderDate lt 2024-02-01)/groupby((Status),aggregate($count as N))
+coll~T10 lambda with date~Customers~CustomerID~Orders/any(o: o/OrderDate ge 2025-06-01)~5~-~true~CustomerID~-~-

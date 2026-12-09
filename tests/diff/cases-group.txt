@@ -1,0 +1,13 @@
+# kind~label~entity~select~filter~top~skip~count~orderby~expand~apply
+coll~Q01 all territories with Group~SalesTerritories~-~-~-~-~true~TerritoryID~-~-
+coll~Q02 filter Group eq Europe~SalesTerritories~TerritoryID,Name,Group~Group eq 'Europe'~-~-~true~TerritoryID~-~-
+coll~Q03 orderby Group desc~SalesTerritories~TerritoryID,Group~-~-~-~-~Group desc,TerritoryID~-~-
+coll~Q04 groupby Group~SalesTerritories~-~-~-~-~true~Group~-~groupby((Group),aggregate(SalesYTD with sum as S, $count as N))
+coll~Q05 startswith Group North~SalesTerritories~TerritoryID,Group~startswith(Group,'North')~-~-~true~TerritoryID~-~-
+coll~Q06 lambda any under quoting~SalesTerritories~TerritoryID~Orders/any(o: o/SubTotal gt 100000)~-~-~true~TerritoryID~-~-
+coll~Q07 expand under quoting~SalesTerritories~TerritoryID,Group~-~3~-~-~TerritoryID~Orders($top=2;$select=SalesOrderID)~-
+coll~Q08 orders filter under quoting~SalesOrders~SalesOrderID,Status~Status eq 5 and SubTotal gt 100000~5~-~true~SalesOrderID~-~-
+coll~Q09 lambda all under quoting~SalesTerritories~TerritoryID~Orders/all(o: o/Freight ge 0)~-~-~true~TerritoryID~-~-
+coll~Q10 aggregate under quoting~SalesOrders~-~-~-~-~-~-~-~aggregate($count as N, Freight with sum as F)
+coll~Q11 order boolean + comment under quoting~SalesOrders~SalesOrderID,OnlineOrderFlag,Comment~OnlineOrderFlag eq true and Comment ne null~3~-~true~SalesOrderID~-~-
+key~Q12 key lookup~SalesTerritories~7
