@@ -1,0 +1,5 @@
+# kind~label~entity~select~filter~top~skip~count~orderby~expand~apply
+coll~U01 customers top1000 expand orders~Customers~CustomerID~-~1000~-~true~CustomerID~Orders($select=SalesOrderID,Freight)~-
+coll~U02 orders top1000 expand details~SalesOrders~SalesOrderID~-~1000~-~true~SalesOrderID~Details($select=SalesOrderDetailID,OrderQty)~-
+coll~U03 orders top1000 expand territory+customer~SalesOrders~SalesOrderID,TerritoryID,CustomerID~-~1000~-~true~SalesOrderID~Territory($select=Name),Customer($select=StoreID)~-
+coll~U04 products all 504 expand details~Products~ProductID~-~600~-~true~ProductID~Details($select=SalesOrderID,SalesOrderDetailID)~-

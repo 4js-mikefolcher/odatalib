@@ -1,0 +1,37 @@
+{
+  "service": "adventureworks",
+  "namespace": "AdventureWorks",
+  "identifierQuote": "\"",
+  "expandMaxRows": 50000,
+  "entities": [
+    {
+      "name": "SalesTerritories", "entityType": "SalesTerritory", "provider": "sql",
+      "source": "salesterritory", "key": "TerritoryID", "pageSize": 50,
+      "properties": [
+        { "name": "TerritoryID", "column": "territoryid", "type": "Edm.Int32", "key": true },
+        { "name": "Name",        "column": "name",        "type": "Edm.String" },
+        { "name": "Group",       "column": "group",       "type": "Edm.String" },
+        { "name": "SalesYTD",    "column": "salesytd",    "type": "Edm.Decimal" }
+      ],
+      "navigation": [
+        { "name": "Orders", "target": "SalesOrders", "kind": "many", "on": [{ "from": "TerritoryID", "to": "TerritoryID" }] }
+      ]
+    },
+    {
+      "name": "SalesOrders", "entityType": "SalesOrder", "provider": "sql",
+      "source": "salesorderheader", "key": "SalesOrderID", "pageSize": 100,
+      "properties": [
+        { "name": "SalesOrderID",    "column": "salesorderid",    "type": "Edm.Int32", "key": true },
+        { "name": "Status",          "column": "status",          "type": "Edm.Int16" },
+        { "name": "OnlineOrderFlag", "column": "onlineorderflag", "type": "Edm.Boolean" },
+        { "name": "TerritoryID",     "column": "territoryid",     "type": "Edm.Int32" },
+        { "name": "SubTotal",        "column": "subtotal",        "type": "Edm.Decimal" },
+        { "name": "Freight",         "column": "freight",         "type": "Edm.Decimal" },
+        { "name": "Comment",         "column": "comment",         "type": "Edm.String" }
+      ],
+      "navigation": [
+        { "name": "Territory", "target": "SalesTerritories", "kind": "one", "on": [{ "from": "TerritoryID", "to": "TerritoryID" }] }
+      ]
+    }
+  ]
+}

@@ -146,20 +146,31 @@ Notes:
   default) emits **unquoted** identifiers — portable across engines that case-fold
   unquoted names, and the recommended setting. Use it only to reach a reserved-word
   column (e.g. AdventureWorks `salesterritory.group`), which is otherwise a SQL
-  syntax error. Important caveats:
+  syntax error (not on Informix: see below). Important caveats:
   - **`` "`" `` (MySQL/MariaDB) works** — the backtick is passed straight through
     to the server and quotes the identifier as expected.
-  - **`"\""` (ANSI double quote) does *not* work on the PostgreSQL (`dbmpgs`) or
-    Oracle (`dbmora`) ODI drivers.** These drivers rewrite every double-quoted
-    token into a *single-quoted string literal* on the wire — the native statement
-    becomes `… from 'customers'` — so the query fails (`-201` on Postgres,
-    `ORA-00903 invalid table name` on Oracle). This was verified to persist with
-    `DELIMIDENT` set as an environment variable *and* via FGLPROFILE
-    (`ifxemul.delimident`), at both compile and run time; none disable the
-    rewrite. Treat the double-quote variant as unsupported on these drivers.
-  - For a reserved-word column on Postgres/Oracle, the reliable workaround is to
-    expose a **view** (or a renamed column) and point the entity `source`/`column`
-    at it, rather than relying on `identifierQuote`.
+  - **`"\""` (ANSI double quote) fails by default on the PostgreSQL (`dbmpgs`) and
+    Oracle (`dbmora`) ODI drivers.** By default these drivers rewrite every
+    double-quoted token into a *single-quoted string literal* on the wire — the native
+    statement becomes `… from 'customers'` — so the query fails (`-201` on Postgres,
+    `ORA-00903 invalid table name` on Oracle). `DELIMIDENT` (environment variable or
+    `ifxemul.delimident`) does not change this: it is a different setting.
+  - **PostgreSQL: set `dbi.database.<name>.ifxemul.dblquotes = false` in the FGLPROFILE
+    and `"\""` works.** That setting stops the rewrite. With it, the 12 reserved-word
+    cases in `tests/diff/cases-group.txt` (select, filter, `like`, `$orderby`, `$apply`,
+    `$expand`, lambda, key lookup) run with 0 errors, and the results are identical to
+    Informix with `DELIMIDENT=y`; without it all 12 fail with `-201`. The setting is per
+    database name and applies to all SQL on that connection, so write string literals in
+    SQL with single quotes. Not tested on Oracle.
+  - **Informix (`dbmifx`): `group` needs no quoting, and `"\""` works only with
+    `DELIMIDENT=y`.** `salesterritory.group` works unquoted in the select list,
+    `WHERE`, `LIKE`, `GROUP BY` and `ORDER BY`, so leave `identifierQuote` empty. If you
+    do set `"\""`, `DELIMIDENT=y` must be in the environment of the `fglrun` process;
+    without it every query fails with `-201`, because Informix reads a double-quoted name
+    as a string literal. With it the results are identical to the unquoted run.
+  - For a reserved-word column on Oracle (or on Postgres when you cannot change the
+    FGLPROFILE), expose a **view** (or a renamed column) and point the entity
+    `source`/`column` at it, rather than relying on `identifierQuote`.
   - Quoting makes identifiers **case-sensitive** on most engines (Oracle folds
     *unquoted* names to upper case), so the config column case must match the
     physical column exactly when quoting is enabled.
@@ -394,7 +405,7 @@ is run manually against a live Northwind database (see its header).
 
 [`tests/portability_test.4gl`](tests/portability_test.4gl) runs the full OData
 surface against a **live** database server and has been verified across
-**Oracle**, **MariaDB**, and **PostgreSQL** on two schemas — Northwind and
+**Oracle**, **MariaDB**, **PostgreSQL**, and **Informix** on two schemas — Northwind and
 [AdventureWorks](examples/adventureworks.odata). It is driven by environment
 variables so one binary covers every (engine, schema) combination:
 
@@ -411,12 +422,77 @@ FGLPROFILE=/path/to/fglprofile.ora \
   make test-portability
 ```
 
-AdventureWorks data is identical across the three engines, so its checks are
+AdventureWorks data is identical across the engines, so its checks are
 exact counts; Northwind totals differ per engine (and a live copy may be mutated
 by an application), so its checks are relational, known-row, and query-equivalence
 properties that hold regardless of the row totals. All generated SQL uses
 unquoted lowercase identifiers, scroll-cursor paging (no dialect `LIMIT`/`OFFSET`),
 and letter-led subquery aliases, so it is portable across these engines.
+
+### Informix
+
+The portability suite passes on Informix 15.0.1 (a logged, non-ANSI, UTF-8 database) with
+Client SDK 15, with no change to the library. [`examples/fglprofile.informix`](examples/fglprofile.informix)
+maps the `adventureworks` and `northwind` names onto the `dbmifx` driver and lists the
+environment `fglrun` needs (the Informix client variables, and `CLIENT_LOCALE=en_US.utf8` for a
+UTF-8 database).
+
+```bash
+FGLPROFILE=$PWD/examples/fglprofile.informix \
+  ODATA_DB=adventureworks ODATA_CONFIG=adventureworks.odata ODATA_SCHEMA=aw \
+  make test-portability
+# Northwind: ODATA_DB=northwind ODATA_CONFIG=northwind-pg.odata ODATA_SCHEMA=nw
+```
+
+| Genero | AdventureWorks | Northwind | [Differential batches](tests/diff/README.md) |
+|---|---|---|---|
+| 6.00.02 | 47/47 | 40/40 | reference |
+| 5.01.07 | 47/47 | 40/40 | identical to 6.00.02 |
+| 5.01.01 | 47/47 | 40/40 | identical to 6.00.02 |
+
+**Genero 5 and Informix.** Genero 5's `dbmifx_9` driver is linked against the Client SDK 4.x
+library names. The Genero 5 runs above used Client SDK 15 with symlinks from the 4.x names
+to the 15 libraries, because there is no ARM build of Client SDK 4.x and the runs were on ARM
+Linux. Four Js and IBM do not support that pairing. Genero 5 with Client SDK 4.x was not run.
+
+**Behaviour that differs from PostgreSQL.** 137 requests (every column type, filters and
+functions, ordering, paging, `$select`, `$expand`, `$apply`, key lookups) were run through the
+library on Informix and on PostgreSQL with the same AdventureWorks data: 124 gave identical
+output. The rest come from the engines, not the library:
+
+- **NULL ordering.** Informix sorts NULLs first in ascending order and last in descending
+  order; PostgreSQL does the opposite. The OData v4 specification puts null before non-null
+  when ascending, which Informix matches. The library does not normalize this, so `$orderby`
+  on a nullable column, and the order of `$apply` `groupby` results, follow the engine.
+- **String ordering.** Informix orders `VARCHAR` by code set, so `AWC Logo Cap` sorts before
+  `Adjustable Race`; PostgreSQL's order depends on its collation.
+- **Date literals.** A date-only literal against an `Edm.DateTimeOffset` column
+  (`ModifiedDate ge 2014-01-01`) fails on Informix (`-1263`) and on PostgreSQL (`-6372`). A
+  quoted `'YYYY-MM-DD HH:MM:SS'` string works on Informix and fails on PostgreSQL. ISO
+  literals with a time, such as `…T00:00:00Z`, are rejected by the filter parser on every engine.
+- **Nested `$expand` with `$top` and no `$orderby`** returns arbitrary rows on every engine.
+  Give the expand its own `$orderby` for repeatable results.
+
+The reserved-word column `group` and `identifierQuote` are covered under
+[the `.odata` configuration file](#the-odata-configuration-file). `$expand` with 1000 parent
+rows (a child `IN` list of 1000 bound parameters) and the `expandMaxRows` cap behave the same
+on Informix as on PostgreSQL.
+
+**Not covered:** GAS/HTTP-level tests on Informix, a MODE ANSI or unlogged database, `TEXT`,
+`BYTE`, `CLOB` and `INTERVAL` columns, and server or client versions other than those above.
+
+### Differential tests
+
+`make test-differential` runs a batch of requests through the library against a live database and
+prints every result row, so the output from two engines on the same data can be diffed. That is how
+the Informix differences above were found. The batches, the cases file format and the data
+assumptions are in [`tests/diff/README.md`](tests/diff/README.md).
+
+```bash
+FGLPROFILE=$PWD/examples/fglprofile.informix ODATA_DB=adventureworks make test-differential > informix.txt
+FGLPROFILE=/path/to/fglprofile.pgs           ODATA_DB=adventureworks make test-differential > postgres.txt
+diff <(tail -n +2 informix.txt) <(tail -n +2 postgres.txt)
+```
 
 ## Running the example
 
