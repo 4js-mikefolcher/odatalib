@@ -480,7 +480,7 @@ The full design, including the pipeline order and the decisions behind it, is in
   An apostrophe is fine: it travels as `''` (`Customers('O''B')`) and is un-doubled.
 - **`$batch` is still read-only:** a write sub-request answers `405`.
 
-### Engine notes (measured with the write suite)
+### Engine notes (measured)
 
 The generic write needs `BEGIN WORK`, the generated key (`sqlca.sqlerrd[2]`) and the
 `SQLCODE` of a failed statement. Measured on Informix 15, PostgreSQL 16, MariaDB 12,
@@ -508,6 +508,14 @@ Oracle Free and SQLite:
   as an ordinary `DECIMAL`, so normal values work everywhere; an `Edm.Decimal` with
   more than 16 digits is stored exactly on Informix, PostgreSQL and Oracle and is a
   `500` on MariaDB. SQLite stores numbers as doubles.
+- **A fractional second sent to a column that keeps whole seconds is cut or rounded
+  by the engine.** `Edm.DateTimeOffset` accepts up to nine fractional digits, and the
+  library passes the fraction on (cut to five digits) without rounding it itself. A
+  `DATETIME YEAR TO SECOND` column then behaves as the engine does. Measured with
+  `10:00:00.5` and `23:59:59.9` on Genero 6.00.02: PostgreSQL **rounds** (`10:00:01`,
+  and `23:59:59.9` becomes `00:00:00` on the next day), while SQLite, MariaDB, Oracle
+  and Informix **truncate** (`10:00:00`, `23:59:59`). A client that cares should send
+  values at the column's precision.
 - **Oracle returns a `DATE` column as a date-time.** An `Edm.Date` property over an
   Oracle `DATE` column is therefore serialised as `2020-02-29 00:00:00`, not
   `2020-02-29`, on reads and in the `201` body alike. This is how the read path
