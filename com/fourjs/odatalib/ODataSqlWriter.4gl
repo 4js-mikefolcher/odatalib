@@ -8,7 +8,9 @@
 #
 #   * Values are always BOUND (never concatenated), each with the program type
 #     its Edm type implies, so strict engines (PostgreSQL) accept them.
-#   * Identifiers go through ODataSqlProvider.qid(), exactly as for reads.
+#   * Identifiers go through ODataSqlProvider.qid(), exactly as for reads. The one
+#     exception is the table of an INSERT into an entity with a database-generated
+#     key, which stays unquoted so the driver can report the key (insertTarget).
 #   * The payload is the canonical one ODataPayload builds (a before-callback may
 #     have edited it). Every property in it is written, "readOnly" or not: a
 #     callback is trusted to set a computed column. A property the entity does
@@ -28,6 +30,10 @@ IMPORT FGL com.fourjs.odatalib.ODataTypes
 IMPORT FGL com.fourjs.odatalib.ODataConfig
 IMPORT FGL com.fourjs.odatalib.ODataPayload
 IMPORT FGL com.fourjs.odatalib.ODataSqlProvider
+
+PRIVATE CONSTANT IDENT_FIRST =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+PRIVATE CONSTANT IDENT_DIGITS = "0123456789"
 
 PRIVATE CONSTANT DATA_DOES_NOT_FIT =
     "A value does not fit its column (too long or out of range)"
@@ -69,7 +75,7 @@ PUBLIC FUNCTION insertRow(
         CALL marks.append("?")
     END FOR
     LET sql = SFMT("INSERT INTO %1 (%2) VALUES (%3)",
-        ODataSqlProvider.qid(entity.source), cols.toString(), marks.toString())
+        insertTarget(entity), cols.toString(), marks.toString())
 
     TRY
         LET sqlObj = base.SqlHandle.create()
@@ -92,6 +98,45 @@ PUBLIC FUNCTION insertRow(
 
     LET res.ok = TRUE
     RETURN res
+END FUNCTION
+
+#+ The table name an INSERT is written against. It is quoted like every other
+#+ identifier (ODataSqlProvider.qid), with one exception: an entity whose key the
+#+ DATABASE generates leaves a plain table name unquoted. The MariaDB, PostgreSQL
+#+ and Oracle drivers report the generated key in sqlca.sqlerrd[2] only when they
+#+ recognise the table in the INSERT, and they do not recognise a quoted one: the
+#+ row is written but sqlerrd[2] stays 0, so the create fails with "the key could
+#+ not be determined". (Quoted columns are fine; only the table name matters.)
+#+ The price is that such a table name is then resolved by the engine's own case
+#+ folding, as it is when no identifierQuote is set. A name that is not a plain
+#+ identifier (a space, a hyphen) still has to be quoted.
+PRIVATE FUNCTION insertTarget(entity ODataTypes.T_ODataEntity) RETURNS STRING
+    IF ODataConfig.generatedKeyProperty(entity) IS NOT NULL
+        AND isPlainIdentifier(entity.source) THEN
+        RETURN entity.source
+    END IF
+    RETURN ODataSqlProvider.qid(entity.source)
+END FUNCTION
+
+#+ TRUE when name is a bare SQL identifier: a letter or underscore followed by
+#+ letters, digits or underscores, so that it needs no quoting.
+PRIVATE FUNCTION isPlainIdentifier(name STRING) RETURNS BOOLEAN
+    DEFINE i INTEGER
+    DEFINE c STRING
+    IF name IS NULL OR name.getLength() == 0 THEN
+        RETURN FALSE
+    END IF
+    # A lookup in explicit character sets, not a >= / <= range: string comparison
+    # follows the locale's collation, under which an accented letter sorts inside
+    # a..z.
+    FOR i = 1 TO name.getLength()
+        LET c = name.getCharAt(i)
+        IF IDENT_FIRST.getIndexOf(c, 1) == 0
+            AND (i == 1 OR IDENT_DIGITS.getIndexOf(c, 1) == 0) THEN
+            RETURN FALSE
+        END IF
+    END FOR
+    RETURN TRUE
 END FUNCTION
 
 #+ UPDATE the row addressed by keyParts, setting the non-key properties in the

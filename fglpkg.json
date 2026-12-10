@@ -1,7 +1,7 @@
 {
   "name": "odatalib",
-  "version": "1.2.1",
-  "description": "Genero BDL library for exposing read-only OData v4 services over GAS REST. Hybrid pluggable providers (SQL / BDL function), .odata config-driven schema.",
+  "version": "2.0.0",
+  "description": "Genero BDL library for exposing OData v4 services over GAS REST: read by default, with opt-in insert / update / delete and BDL callback hooks. Hybrid pluggable providers (SQL / BDL function), .odata config-driven schema.",
   "author": "michael.folcher@4js.com",
   "license": "Apache-2.0",
   "repository": "https://github.com/4js-mikefolcher/odatalib",

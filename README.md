@@ -187,6 +187,15 @@ Notes:
   - Quoting makes identifiers **case-sensitive** on most engines (Oracle folds
     *unquoted* names to upper case), so the config column case must match the
     physical column exactly when quoting is enabled.
+  - **A create into an entity whose key the database generates sends the table name
+    unquoted** (the columns stay quoted). The MariaDB, PostgreSQL and Oracle drivers
+    report the new key in `sqlca.sqlerrd[2]` only when they recognise the table in the
+    `INSERT`, and they do not recognise a quoted one: the row is written, no key comes
+    back, and the create fails with `500 The key of the created '<entity>' could not be
+    determined`. Reads, updates and deletes quote the table as usual. So for such an
+    entity the table name is resolved by the engine's own case folding (as with no
+    `identifierQuote`); a name that is not a plain identifier (a space, a hyphen) is
+    still quoted, and then needs a client-supplied key or an `EXECUTE` callback.
 - **Keys** can be single or composite. The entity-level `"key"` is a shorthand
   for a single key; alternatively (and required for composite keys) flag each key
   property with `"key": true`. A composite key is addressed with the named form
