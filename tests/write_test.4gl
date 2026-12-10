@@ -16,6 +16,12 @@
 #
 #   ODATA_WRITE_DB     the database name to CONNECT TO (default: in-memory SQLite)
 #   ODATA_WRITE_CONFIG the config file (default ../tests/write.odata)
+#   ODATA_WRITE_QUOTE  the identifierQuote for the quoted-identifier test. Default:
+#                      a backtick (SQLite, MariaDB). Use a double quote on PostgreSQL
+#                      (with ifxemul.dblquotes = false) and on Informix (with
+#                      DELIMIDENT=y), and "none" to skip the test on an engine whose
+#                      quoted names are case-sensitive, such as Oracle, where the
+#                      lower-case scratch tables do not match
 #
 #   FGLPROFILE=/opt/fourjs/dbfiles/fglprofile.pgs ODATA_WRITE_DB=northwind \
 #     FGLGUI=0 fglrun write_test.42m
@@ -73,6 +79,7 @@ MAIN
     CALL testPipelineHooks()
     CALL testPipelineOverride()
     CALL testPipelineFunctionEntity()
+    CALL testQuotedIdentifiers()
 
     CALL dropTables()
     DISPLAY ""
@@ -930,6 +937,84 @@ FUNCTION testPipelineFunctionEntity()
     LET out = ODataWrite.execute(ent, request(ODataTypes.WRITE_OP_UPDATE, "5", "{'Name':'n'}"))
     CALL checkInt("a function entity without updatable is 405", out.status, 405)
     CALL ODataWrite.clearHooks()
+END FUNCTION
+
+# ---------------------------------------------------------------------------
+# A service with identifierQuote set: every identifier is quoted, and the key the
+# database generates still comes back. (The MariaDB, PostgreSQL and Oracle drivers
+# report no generated key for an INSERT whose table name is quoted, which made
+# every create on a SERIAL entity fail with "the key could not be determined".)
+# Runs last: it replaces the loaded configuration.
+# ---------------------------------------------------------------------------
+
+FUNCTION testQuotedIdentifiers()
+    DEFINE cfg, row util.JSONObject
+    DEFINE q, newId STRING
+    DEFINE ent ODataTypes.T_ODataEntity
+    DEFINE found BOOLEAN
+    DEFINE sw ODataTypes.T_ODataSqlWriteResult
+    DEFINE out ODataTypes.T_ODataWriteOutcome
+    DEFINE keys DYNAMIC ARRAY OF ODataTypes.T_ODataKeyPart
+
+    LET q = fgl_getenv("ODATA_WRITE_QUOTE")
+    IF q IS NULL OR q.getLength() == 0 THEN
+        LET q = "`"
+    END IF
+    IF q == "none" THEN
+        DISPLAY "  (quoted-identifier test skipped: ODATA_WRITE_QUOTE=none)"
+        RETURN
+    END IF
+
+    LET cfg = jsonOf("{'service':'wquote','namespace':'WQ','entities':[{'name':'QItems','entityType':'QItem','provider':'sql','source':'odw_items','key':'ID','insertable':true,'updatable':true,'deletable':true,'properties':[{'name':'ID','column':'id','type':'Edm.Int32','key':true,'readOnly':true},{'name':'Code','column':'code','type':'Edm.String'},{'name':'Qty','column':'qty','type':'Edm.Int32'}]}]}")
+    CALL cfg.put("identifierQuote", q)
+    CALL checkTrue("the quoted configuration loads", ODataConfig.loadConfigFromString(cfg.toString()))
+    CALL checkStr("identifierQuote is in force", ODataConfig.getIdentifierQuote(), q)
+    CALL ODataConfig.findEntity("QItems") RETURNING ent.*, found
+    CALL checkTrue("the entity has a database-generated key", ODataConfig.generatedKeyProperty(ent) IS NOT NULL)
+
+    # the generic writer
+    LET sw = insertRow(ent, payloadOf(ent, ODataTypes.WRITE_OP_CREATE, "{'Code':'Q1','Qty':3}"))
+    IF NOT sw.ok THEN
+        DISPLAY SFMT("  (insert failed: %1 %2 - %3)", sw.status, sw.code, sw.message)
+    END IF
+    CALL checkTrue("a quoted insert ok", sw.ok)
+    CALL checkInt("a quoted insert affected one row", sw.rowsAffected, 1)
+    CALL checkTrue("a quoted insert still reports the generated key",
+        sw.generatedKey IS NOT NULL AND sw.generatedKey > 0)
+    IF sw.generatedKey IS NULL THEN
+        # nothing below can address the row; fail cleanly rather than on a NULL key
+        CALL cleanAll()
+        RETURN
+    END IF
+
+    LET keys[1].name = "ID"
+    LET keys[1].value = sw.generatedKey
+    LET row = fetchOne(ent, keys)
+    CALL checkTrue("the quoted read finds the new row", row IS NOT NULL)
+    IF row IS NOT NULL THEN
+        CALL checkStr("the quoted read returns its data", row.get("Code"), "Q1")
+    END IF
+    LET sw = updateRow(ent, keys, payloadOf(ent, ODataTypes.WRITE_OP_UPDATE, "{'Qty':4}"))
+    CALL checkTrue("a quoted update ok", sw.ok)
+    CALL checkInt("a quoted update affected one row", sw.rowsAffected, 1)
+    LET sw = deleteRow(ent, keys)
+    CALL checkTrue("a quoted delete ok", sw.ok)
+    CALL checkInt("a quoted delete affected one row", sw.rowsAffected, 1)
+
+    # the whole pipeline: this is where the missing key surfaced, as a 500
+    CALL ODataWrite.clearHooks()
+    LET out = ODataWrite.execute(ent, request(ODataTypes.WRITE_OP_CREATE, NULL,
+        "{'Code':'Q2','Qty':1}"))
+    IF NOT out.ok THEN
+        DISPLAY SFMT("  (create refused: %1 %2 - %3)", out.status, out.code, out.message)
+    END IF
+    CALL checkTrue("a quoted create through the pipeline ok", out.ok)
+    IF out.ok THEN
+        LET newId = out.keys[1].value
+        CALL checkTrue("the pipeline returns the generated key", newId IS NOT NULL)
+        CALL checkStr("the pipeline returns the stored entity", out.entity.get("Code"), "Q2")
+    END IF
+    CALL cleanAll()
 END FUNCTION
 
 # ---------------------------------------------------------------------------
